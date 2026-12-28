@@ -1,14 +1,12 @@
-version: '3.8'
-
 services:
   gocoder:
     build: .
     ports:
       - "3000:3000"
     volumes:
-      - ./database:/app/database
+      - ./database:/app/database:ro
     environment:
-      - DATABASE=/app/database/geocoder.gpkg
+      - DATABASE=/app/database/${GOCODER_DB:-geocoder.gpkg}
       - ENABLE_FORWARD=true
       - ENABLE_REVERSE=true
     command: ["./gocoder", "server"]
@@ -16,7 +14,7 @@ services:
 
   # Optional: Add a generation service that runs once
   gocoder-generate:
-    image: ghcr.io/hstin-de/gocoder:latest
+    build: .
     volumes:
       - ./data:/data
       - ./database:/app/database
@@ -24,7 +22,7 @@ services:
       - PLANET=/data/germany-latest.osm.pbf
       - WHOS_ON_FIRST=/data/whosonfirst-data-admin-latest.db
       - WIKIMEDIA_IMPORTANCE=/data/wikimedia-importance.csv.gz
-      - OUTPUT=/app/database/germany.gpkg
+      - OUTPUT=/app/database/${GOCODER_OUTPUT:-germany.gpkg}
     command: ["./gocoder", "generate"]
     profiles:
       - generate

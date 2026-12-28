@@ -4,16 +4,18 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
-	"hstin/gocoder/mapping"
-	"hstin/gocoder/structures"
 	"log"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
 	"time"
 
 	"hstin/gocoder/config"
+	"hstin/gocoder/internal/goc"
+	"hstin/gocoder/mapping"
+	"hstin/gocoder/structures"
 	"hstin/gocoder/utils"
 
 	"github.com/paulmach/osm"
@@ -183,7 +185,9 @@ func GenerateDatabase() {
 	var nodeWithoutCountry = 0
 	var insertedIntoTrie = 0
 
+	inserted := make(chan struct{})
 	go func() {
+		defer close(inserted)
 		var documentID int64 = 0
 
 		for insertibleNode := range insertChan {
@@ -271,6 +275,10 @@ func GenerateDatabase() {
 	close(nodeChan)
 	wg.Wait()
 	close(insertChan)
+	<-inserted
+	if err := scanner.Err(); err != nil {
+		log.Fatal(err)
+	}
 
 	log.Println("[GENERATE] Inserted into trie:", insertedIntoTrie)
 	log.Println("[GENERATE] Nodes without country:", nodeWithoutCountry)
@@ -308,6 +316,22 @@ func SaveSingleDatabase(
 	kdTree *structures.KDTree,
 	filename string,
 ) error {
+	// Keep a single legacy serializer so conversion and generation produce
+	// identical compact files from the same input.
+	if strings.EqualFold(filepath.Ext(filename), ".goc") {
+		tmp, err := os.CreateTemp(filepath.Dir(filename), ".generate-*.gpkg")
+		if err != nil {
+			return err
+		}
+		defer os.Remove(tmp.Name())
+		if err := tmp.Close(); err != nil {
+			return err
+		}
+		if err := SaveSingleDatabase(nodes, stringStore, documentMap, trie, index, kdTree, tmp.Name()); err != nil {
+			return err
+		}
+		return goc.Convert(tmp.Name(), filename)
+	}
 	// Serialize all components
 	var nodeBuffer bytes.Buffer
 	for _, n := range nodes {

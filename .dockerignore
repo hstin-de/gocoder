@@ -46,3 +46,6 @@ docker-compose.yml
 .env.local
 .env.*.local
 .env
+*.goc
+*.gpkg
+gocoder

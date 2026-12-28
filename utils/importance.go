@@ -42,7 +42,7 @@ func LoadImportanceMap() {
 			continue
 		}
 
-		if len(record) > 3 {
+		if len(record) >= 5 {
 			importanceFloat, _ := strconv.ParseFloat(record[3], 64)
 			ImportanceMap[record[4]] = int(importanceFloat * config.WikimediaMaxImportance)
 		}

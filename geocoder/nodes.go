@@ -3,34 +3,22 @@ package geocoder
 import (
 	"encoding/binary"
 	"fmt"
-	"hstin/gocoder/mapping"
-	"hstin/gocoder/structures"
-	"hstin/gocoder/utils"
 	"os"
 	"syscall"
 	"unsafe"
+
+	"hstin/gocoder/mapping"
+	"hstin/gocoder/structures"
+	"hstin/gocoder/utils"
 )
 
-type Node struct {
-	ID          int64      `json:"id"`
-	DocumentID  int64      `json:"-"`
-	Name        string     `json:"name"`
-	Country     string     `json:"country"`
-	Region      string     `json:"region"`
-	SubRegion   string     `json:"subregion"`
-	Coordinates [2]float32 `json:"coordinates"`
-	BoundingBox [4]float32 `json:"boundingBox"`
-	Population  uint32     `json:"population"`
-	Timezone    string     `json:"timezone"`
-	Rank        int        `json:"-"`
-}
+type Node = structures.Place
 
 type NodesSearch struct {
 	Nodes       []structures.Node
 	Strings     StringSearcher
 	nodesData   []byte
 	stringsData []byte
-	file        *os.File
 	LanguageMap map[string]int
 }
 
@@ -67,7 +55,7 @@ func (g *NodesSearch) Close() error {
 			return err
 		}
 	}
-	return g.file.Close()
+	return nil
 }
 
 func (g *NodesSearch) LoadSingleFile(
@@ -78,7 +66,7 @@ func (g *NodesSearch) LoadSingleFile(
 	stringsSize uint64,
 	languageMap map[string]int,
 ) error {
-	g.file = file
+
 	g.LanguageMap = languageMap
 
 	// Memory map nodes data

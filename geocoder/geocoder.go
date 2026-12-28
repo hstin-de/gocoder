@@ -2,22 +2,26 @@ package geocoder
 
 import (
 	"encoding/binary"
-	"hstin/gocoder/config"
-	"hstin/gocoder/structures"
-	"hstin/gocoder/utils"
+	"fmt"
 	"io"
+	"iter"
 	"log"
 	"os"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
-	"sync"
+
+	"hstin/gocoder/config"
+	"hstin/gocoder/internal/goc"
+	"hstin/gocoder/structures"
+	"hstin/gocoder/utils"
 )
 
 type Geocoder struct {
 	DocumentMap structures.DocumentMap
-	cache       map[string]structures.CacheEntry
-	cacheLock   sync.RWMutex
+	cache       resultCache
+	compact     *goc.DB
 	nSearch     *NodesSearch
 	Trie        *structures.Trie
 	Index       *structures.Index
@@ -25,6 +29,9 @@ type Geocoder struct {
 }
 
 func (g *Geocoder) Close() error {
+	if g.compact != nil {
+		return g.compact.Close()
+	}
 	return g.nSearch.Close()
 }
 
@@ -37,10 +44,28 @@ func NewGeocoder(DatabaseFile string) (*Geocoder, error) {
 		return nil, err
 	}
 	defer f.Close()
+	var signature [8]byte
+	if _, err := f.ReadAt(signature[:], 0); err != nil {
+		return nil, err
+	}
+	if string(signature[:]) == goc.Magic {
+		db, err := goc.Open(f)
+		if err != nil {
+			return nil, err
+		}
+		return &Geocoder{compact: db}, nil
+	}
+	if string(signature[:5]) == "GOCDB" {
+		return nil, fmt.Errorf("unsupported GOC database version %q", signature)
+	}
+	st, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
 
 	// Read header to get offsets and sizes (10 uint64 values)
 	header := make([]byte, 8*10) // 10 uint64 values
-	if _, err := f.Read(header); err != nil {
+	if _, err := io.ReadFull(f, header); err != nil {
 		return nil, err
 	}
 
@@ -61,6 +86,20 @@ func NewGeocoder(DatabaseFile string) (*Geocoder, error) {
 		return nil, err
 	}
 
+	// Reject truncated or unknown files before allocating legacy indexes.
+	size := uint64(st.Size())
+	if nodesOffset < 96 || nodesOffset > size || nodesSize == 0 || nodesSize%structures.NodeSize != 0 {
+		return nil, fmt.Errorf("invalid legacy database header")
+	}
+	for i := 0; i < 64; i += 16 {
+		off, length, next := binary.LittleEndian.Uint64(header[i:]), binary.LittleEndian.Uint64(header[i+8:]), binary.LittleEndian.Uint64(header[i+16:])
+		if length > size-off || off+length != next {
+			return nil, fmt.Errorf("invalid legacy section bounds")
+		}
+	}
+	if indexSize > size-indexOffset || kdTreeSize != size-indexOffset-indexSize {
+		return nil, fmt.Errorf("invalid legacy database size")
+	}
 	kdTreeOffset := indexOffset + indexSize
 
 	// Languages start right after the header + kdTreeSize field
@@ -76,12 +115,20 @@ func NewGeocoder(DatabaseFile string) (*Geocoder, error) {
 		return nil, err
 	}
 
+	if languageCount > (nodesOffset-96)/8 {
+		return nil, fmt.Errorf("invalid language count")
+	}
+	remaining := nodesOffset - 96 - languageCount*8
 	languages := make([]string, 0, languageCount)
 	for i := uint64(0); i < languageCount; i++ {
 		var langLength uint64
 		if err := binary.Read(f, binary.LittleEndian, &langLength); err != nil {
 			return nil, err
 		}
+		if langLength > remaining {
+			return nil, fmt.Errorf("invalid language length")
+		}
+		remaining -= langLength
 		langData := make([]byte, langLength)
 		if _, err := io.ReadFull(f, langData); err != nil {
 			return nil, err
@@ -102,15 +149,13 @@ func NewGeocoder(DatabaseFile string) (*Geocoder, error) {
 		KDTree      structures.KDTree
 	)
 
+	// The node endpoint also needs this index in reverse-only mode.
+	log.Printf("Loading document map (%d MB)...", dmSize/1024/1024)
+	if err := documentMap.LoadFromFile(f, int64(dmOffset), dmSize); err != nil {
+		return nil, err
+	}
+	runtime.GC()
 	if config.EnableForward {
-
-		// 1. Load Document Map
-		log.Printf("Loading document map (%d MB)...", dmSize/1024/1024)
-		if err := documentMap.LoadFromFile(f, int64(dmOffset), dmSize); err != nil {
-			return nil, err
-		}
-		runtime.GC()
-
 		// 2. Load Trie
 		log.Printf("Loading trie (%d MB)...", trieSize/1024/1024)
 		if err := trie.LoadFromFile(f, int64(trieOffset), trieSize); err != nil {
@@ -138,13 +183,10 @@ func NewGeocoder(DatabaseFile string) (*Geocoder, error) {
 
 	}
 
-	// 5. Load Nodes Search (this opens its own file handle)
-	log.Printf("Loading nodes search...")
-	nodeFile, err := os.Open(DatabaseFile)
-	if err != nil {
+	// Use the same inode for metadata and indexes even across an atomic replacement.
+	if err := nSearch.LoadSingleFile(f, int64(nodesOffset), nodesSize, int64(stringsOffset), stringsSize, languageMap); err != nil {
 		return nil, err
 	}
-	nSearch.LoadSingleFile(nodeFile, int64(nodesOffset), nodesSize, int64(stringsOffset), stringsSize, languageMap)
 
 	// Final garbage collection
 	runtime.GC()
@@ -152,7 +194,6 @@ func NewGeocoder(DatabaseFile string) (*Geocoder, error) {
 
 	return &Geocoder{
 		DocumentMap: documentMap,
-		cache:       make(map[string]structures.CacheEntry),
 		nSearch:     &nSearch,
 		Trie:        &trie,
 		Index:       &index,
@@ -160,66 +201,61 @@ func NewGeocoder(DatabaseFile string) (*Geocoder, error) {
 	}, nil
 }
 
-type WeightedNode struct {
-	node Node
-	rank int
-}
-
-func (g *Geocoder) Cache(query string, nodes []Node) {
-	cacheIDs := make([]int64, 0)
-
-	for _, node := range nodes {
-		cacheIDs = append(cacheIDs, node.DocumentID)
+func (g *Geocoder) Search(query string, maxResults int, useCache bool, lang string) (map[string]interface{}, bool) {
+	q := strings.ToLower(strings.TrimSpace(query))
+	if q == "" || !config.EnableForward {
+		return map[string]interface{}{"found": 0, "results": []Node{}}, false
 	}
-	g.cacheLock.Lock()
-	g.cache[query] = structures.CacheEntry{
-		Results: cacheIDs,
-		Found:   len(nodes),
-	}
-	g.cacheLock.Unlock()
-}
-
-func (g *Geocoder) Search(
-	query string,
-	maxResults int,
-	useCache bool,
-	lang string,
-) (map[string]interface{}, bool) {
-	if query == "" {
-		return map[string]interface{}{
-			"found":   0,
-			"results": []Node{},
-		}, false
-	}
-
-	normalizedQuery := strings.ToLower(strings.TrimSpace(query))
-
-	returnMap := make(map[int64]Node)
-
-	if useCache && !config.DisableCache {
-		g.cacheLock.RLock()
-		cached, ok := g.cache[normalizedQuery]
-		g.cacheLock.RUnlock()
-
-		if ok {
-
-			returnDocs := make([]Node, 0, cached.Found)
-			for _, docID := range cached.Results {
-				node := g.nSearch.GetNode(docID, lang)
-				returnDocs = append(returnDocs, node)
+	key := cacheKey{q, lang, maxResults}
+	cacheable := useCache && !config.DisableCache && maxResults > 0 && maxResults <= 100 && len(q) <= 512 && len(lang) <= 32
+	if cacheable {
+		if entry, ok := g.cache.get(key); ok {
+			nodes := make([]Node, len(entry.hits))
+			for i, hit := range entry.hits {
+				if g.compact != nil {
+					nodes[i] = g.compact.Node(int(hit.doc), lang)
+				} else {
+					nodes[i] = g.nSearch.GetNode(hit.doc, lang)
+				}
+				nodes[i].Rank = hit.rank
 			}
-
-			if maxResults > 0 && len(returnDocs) > maxResults {
-				returnDocs = returnDocs[:maxResults]
-			}
-
-			return map[string]interface{}{
-				"found":   cached.Found,
-				"results": returnDocs,
-			}, true
+			return map[string]interface{}{"found": entry.found, "results": nodes}, true
 		}
 	}
+	found, seq := g.searchUncached(q, lang, maxResults)
+	size := found
+	if maxResults > 0 {
+		size = min(maxResults, size)
+	}
+	nodes := make([]Node, 0, size)
+	for node := range seq {
+		nodes = append(nodes, node)
+	}
+	if cacheable {
+		g.cache.put(key, nodes, found)
+	}
+	return map[string]interface{}{"found": found, "results": nodes}, false
+}
 
+// StreamSearch bypasses the cache. Consume the iterator before closing the database.
+func (g *Geocoder) StreamSearch(query, lang string, limit int) (int, iter.Seq[Node]) {
+	q := strings.ToLower(strings.TrimSpace(query))
+	if q == "" || !config.EnableForward {
+		return 0, slices.Values([]Node{})
+	}
+	return g.searchUncached(q, lang, limit)
+}
+
+func (g *Geocoder) searchUncached(q, lang string, limit int) (int, iter.Seq[Node]) {
+	if g.compact != nil {
+		return g.compact.Search(q, lang, limit)
+	}
+	nodes, found := g.searchLegacy(q, lang, limit)
+	return found, slices.Values(nodes)
+}
+
+func (g *Geocoder) searchLegacy(normalizedQuery, lang string, maxResults int) ([]Node, int) {
+	returnMap := make(map[int64]Node)
 	// 1) TRIE SEARCH
 	trieResults := g.Trie.Search(normalizedQuery)
 
@@ -251,23 +287,19 @@ func (g *Geocoder) Search(
 	returnDocs := sortNodes(utils.MapToSlice(returnMap))
 	foundElements := len(returnDocs)
 
-	// Cache with normalized query if cache isnt disabled
-	if !config.DisableCache {
-		g.Cache(normalizedQuery, returnDocs)
-	}
-
-	// If maxResults > 0, limit the returned slice
 	if maxResults > 0 && len(returnDocs) > maxResults {
 		returnDocs = returnDocs[:maxResults]
 	}
-
-	return map[string]interface{}{
-		"found":   foundElements,
-		"results": returnDocs,
-	}, false
+	return returnDocs, foundElements
 }
 
 func (g *Geocoder) Reverse(lat float64, lng float64, lang string) map[string]interface{} {
+	if !config.EnableReverse {
+		return map[string]interface{}{"results": []Node{}}
+	}
+	if g.compact != nil {
+		return map[string]interface{}{"results": []Node{g.compact.Reverse([2]float32{float32(lat), float32(lng)}, lang)}}
+	}
 	results := g.KDTree.KNN(
 		structures.NewPoint(0, [2]float32{float32(lat), float32(lng)}),
 		1,
@@ -284,7 +316,19 @@ func (g *Geocoder) Reverse(lat float64, lng float64, lang string) map[string]int
 }
 
 func (g *Geocoder) GetNode(docID int64, lang string) Node {
-	return g.nSearch.GetNode(int64(g.DocumentMap[docID]), lang)
+	node, _ := g.LookupNode(docID, lang)
+	return node
+}
+
+func (g *Geocoder) LookupNode(id int64, lang string) (Node, bool) {
+	if g.compact != nil {
+		return g.compact.Lookup(id, lang)
+	}
+	doc, ok := g.DocumentMap[id]
+	if !ok {
+		return Node{}, false
+	}
+	return g.nSearch.GetNode(int64(doc), lang), true
 }
 
 func sortNodes(nodes []Node) []Node {

@@ -1,3 +1,6 @@
 data
 database
 .env
+*.goc
+*.gpkg
+/gocoder

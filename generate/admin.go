@@ -41,7 +41,7 @@ func LoadAdminAreas() AdminTree {
 
 	log.Println("[ADMIN] Loading admin areas")
 
-	db, err := sql.Open("sqlite3", config.WhosOnFirst)
+	db, err := sql.Open("sqlite", config.WhosOnFirst)
 	if err != nil {
 		log.Fatalf("[ADMIN] Failed to initialize Who's on First database: %v", err)
 	}

@@ -89,13 +89,13 @@ WIKIMEDIA_MAX_IMPORTANCE=300.0
 #### `OUTPUT` / `output`
 - **Type**: String
 - **Default**: `geocoder.gpkg`
-- **Description**: Output path for generated database file
+- **Description**: Output path for generated database file. A new `.goc` path selects compact output. Other paths retain legacy serialization. Compose uses `GOCODER_OUTPUT` as the filename for the optional generator.
 - **Example**: `/app/database/germany.gpkg`
 
 #### `DATABASE` / `database`
 - **Type**: String
 - **Default**: `geocoder.gpkg`
-- **Description**: Path to database file for server runtime
+- **Description**: Path to the legacy or compact database. Compose uses `GOCODER_DB` for the filename inside the mounted database directory.
 - **Example**: `/app/database/germany.gpkg`
 
 ### Server Configuration
@@ -117,7 +117,7 @@ WIKIMEDIA_MAX_IMPORTANCE=300.0
 - **Default**: `false`
 - **Description**: Disable caching of geocoding results
 - **Values**: `true`, `false`
-- **Note**: Disabling cache can significantly increase response times for repeated queries but lowers memory usage.
+- **Note**: The cache holds up to 4,096 pages and keys them by query, language and limit. Complete searches and limits above 100 bypass it.
 
 ### Language and Data Processing
 
@@ -161,24 +161,12 @@ services:
     command: ["./gocoder", "server"]
 ```
 
-## Storage Requirements
+## Storage and memory
 
-Database size varies significantly by geographic coverage:
-
-- **Germany**: ~90MB
-- **Europe**: ~1.2GB (estimated)
-- **World**: ~2.8GB
-
-Plan storage accordingly based on your coverage area and ensure sufficient disk space for both source data and generated databases.
-
-## Performance Tuning
-
-### Memory Configuration
-
-- **Forward + Reverse**: ~2.5GB RAM
-- **Reverse Only**: ~280MB RAM
-
-Disable forward geocoding (`ENABLE_FORWARD=false`) if only reverse geocoding is needed to reduce memory usage.
+The compact format supports up to 15 additional languages. The server verifies
+and touches every section at startup. Budget for the whole file plus Go heap,
+request buffers and concurrent searches. Generation and conversion need more
+memory and temporary disk space. See [compact databases](docs/compact.md).
 
 ### Importance Scaling
 

@@ -2,21 +2,48 @@
 
 Gocoder is a fast, scalable geocoding service written in Go, capable of converting place names to coordinates (forward geocoding) and coordinates to place names (reverse geocoding). It processes data from OpenStreetMap, Who's On First administrative boundaries, and Wikimedia importance scores, creating a highly optimized geographic database.
 
-## Architecture
+## Database formats
 
-### Key Data Structures
+The same server supports Gocoder v1 and v2. It detects the format from the
+file header, regardless of the filename. Existing v1 deployments can keep
+their database and configuration.
 
-Gocoder utilizes several custom made data structures to ensure efficient geocoding:
+| Format | Generator output | Server input |
+| --- | --- | --- |
+| v1 (default) | `OUTPUT=geocoder.gpkg` | `DATABASE=geocoder.gpkg` |
+| v2 (compact) | `OUTPUT=geocoder.goc` | `DATABASE=geocoder.goc` |
 
-* **Trie:** Efficient prefix-based matching for exact place names.
-* **Fuzzy Index:** Approximate matching using n-gram indexing and Levenshtein distance.
-* **KD-Tree:** Spatial indexing for reverse geocoding.
-* **Administrative Boundaries:** R-tree indexing for quick administrative lookups.
+Gocoder's v1 `.gpkg` is a custom binary format distinct from GIS GeoPackage.
+Only an output path ending in `.goc` selects v2 during generation.
 
-### Supported Languages
+### Optional conversion from v1 to v2
 
-* Supports all languages available in OpenStreetMap datasets.
-* Automatic fallback when language-specific data is unavailable.
+To migrate a local database, run these commands from the project directory.
+
+```bash
+go build -o gocoder .
+./gocoder convert database/geocoder.gpkg database/geocoder.goc
+./gocoder verify database/geocoder.goc
+DATABASE=./database/geocoder.goc ./gocoder server
+```
+
+With a converted file in `./database`, Compose can build and start this checkout.
+
+```bash
+GOCODER_DB=geocoder.goc docker compose up --build gocoder
+```
+
+The converter leaves the input in place and refuses to replace an existing
+output. Choose a new filename for each refresh. The service validates the
+header, section checksums and index references before listening. Never truncate
+or modify a mapped file in place. Switch `DATABASE` to a new file and restart.
+To roll back, point it at the original file.
+
+The compact reader maps column data and the search indexes directly from disk.
+It uses a sorted prefix dictionary, compressed trigram lists and a balanced
+KD-tree stored as document IDs. Repeated regions share one representation.
+Localized names store only differences from the default. See the
+[format and deployment notes](docs/compact.md) for limits and testing.
 
 ## Installation
 
@@ -47,6 +74,8 @@ docker pull ghcr.io/hstin-de/gocoder:latest
 ## Usage
 
 ### Step 1: Generate Database
+
+Set `OUTPUT` to a new `.goc` path to generate a compact database with this build. The generator needs space for a temporary legacy file in the same directory. To convert an existing database, skip generation and use the migration commands above.
 
 #### Download Required Data
 
@@ -89,7 +118,7 @@ Generation includes:
 4. Index building (Trie, KD-Tree).
 5. Binary database serialization.
 
-### Step 3: Start Server
+### Step 2: Start Server
 
 **Docker Compose:**
 
@@ -134,7 +163,7 @@ docker run -d \
 * `q`: Search query (required).
 * `max`: Max results (default: 10).
 * `complete`: Return all results (default: false).
-* `cache`: Enable caching (default: true).
+* `cache`: Enable caching (default: true). Set to false to bypass reads and writes. The `X-Geocache` response header reports `HIT` or `MISS`.
 * `lang`: Language preference.
 
 **Example:**
@@ -169,13 +198,15 @@ curl "http://localhost:3000/reverse?lat=52.517&lng=13.389&lang=en"
 curl "http://localhost:3000/node/240109189?lang=en"
 ```
 
-## Performance
+Unknown node IDs return HTTP 404. Invalid IDs and invalid coordinates return HTTP 400.
 
-* Worldwide search: Typically <10ms, cached ~1ms.
-* Exact Match: Trie lookup, O(m).
-* Fuzzy Search: O(n*k) complexity.
-* Reverse Geocoding: KD-tree, average O(log n).
-* RAM usage: Forward and reverse ~2.5GB; Reverse only ~280MB.
+## Tests
+
+```bash
+go test ./...
+go test -race ./...
+go vet ./...
+```
 
 ## Licensing
 

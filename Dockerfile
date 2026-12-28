@@ -1,5 +1,5 @@
 # Build stage
-FROM --platform=$BUILDPLATFORM golang:1.23-bookworm AS builder
+FROM --platform=${BUILDPLATFORM:-linux/amd64} golang:1.23-bookworm AS builder
 
 # Install build dependencies
 RUN apt-get update && apt-get install -y \
@@ -41,7 +41,7 @@ WORKDIR /root/
 COPY --from=builder /app/gocoder .
 
 # Expose port (adjust as needed)
-EXPOSE 8080
+EXPOSE 3000
 
 # Run the binary
 CMD ["./gocoder", "server"]
