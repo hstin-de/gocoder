@@ -14,19 +14,43 @@ import (
 	"hstin/gocoder/utils"
 )
 
-func (g *DB) id(i int) int64 { return int64(u64(g.d[osm][i*8:])) }
+func (g *DB) id(i int) int64 {
+	h := g.d[osmHigh]
+	j := sort.Search(len(h)/8, func(j int) bool { return int(u32(h[8*j+4:])) > i }) - 1
+	return int64(uint64(u32(h[8*j:]))<<32 | uint64(u32(g.d[osm][4*i:])))
+}
 
 func (g *DB) lookup(id int64) int {
-	at := func(j int) int { return int(u32(g.d[sorted][4*j:])) }
-	j := sort.Search(g.n, func(j int) bool { return uint64(g.id(at(j))) >= uint64(id) })
-	if j < g.n && g.id(at(j)) == id {
-		return at(j)
+	h := g.d[osmHigh]
+	high, low := uint32(uint64(id)>>32), uint32(id)
+	j := sort.Search(len(h)/8, func(j int) bool { return u32(h[8*j:]) >= high })
+	if j == len(h)/8 || u32(h[8*j:]) != high {
+		return -1
+	}
+	a, b := int(u32(h[8*j+4:])), g.n
+	if j+1 < len(h)/8 {
+		b = int(u32(h[8*j+12:]))
+	}
+	i := a + sort.Search(b-a, func(k int) bool { return u32(g.d[osm][4*(a+k):]) >= low })
+	if i < b && u32(g.d[osm][4*i:]) == low {
+		return i
 	}
 	return -1
 }
 
-func (g *DB) name(i, k int) []byte {
-	r := reader(g.d[names][u32(g.d[nameRef][4*i:]):])
+// Sparse columns hold only documents with a value: sorted document IDs, each
+// followed by a fixed-size value.
+func sparse(b []byte, width, i int) []byte {
+	n := len(b) / width
+	j := sort.Search(n, func(j int) bool { return int(u32(b[width*j:])) >= i })
+	if j < n && int(u32(b[width*j:])) == i {
+		return b[width*j+4 : width*j+width]
+	}
+	return nil
+}
+
+func (d *image) name(i, k int) []byte {
+	r := reader(d[names][u32(d[nameRef][4*i:]):])
 	m := u16(r.take(2))
 	if m&(1<<k) != 0 {
 		skip := bits.OnesCount16(m&((1<<k)-1)) + 1
@@ -37,12 +61,28 @@ func (g *DB) name(i, k int) []byte {
 	return r.str()
 }
 
-func (g *DB) region(i, k int) ([]byte, []byte) {
-	r := reader(g.d[regions][u32(g.d[details][i*15:])+4:])
-	for j := 0; j < 2*k; j++ {
-		r.take(int(u16(r.take(2))))
+// Lower-case ASCII, turn every other run of bytes into one space and trim.
+// Stop once the result is longer than limit, which is already too long to
+// match. The legacy index also lower-cased a few non-ASCII letters into
+// ASCII. The converter stores those texts as overrides.
+func normalize(out, s []byte, limit int) []byte {
+	gap := false
+	for i := 0; i < len(s) && len(out) <= limit; i++ {
+		c := s[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if (c < 'a' || c > 'z') && (c < '0' || c > '9') {
+			gap = true
+			continue
+		}
+		if gap && len(out) > 0 {
+			out = append(out, ' ')
+		}
+		gap = false
+		out = append(out, c)
 	}
-	return r.take(int(u16(r.take(2)))), r.take(int(u16(r.take(2))))
+	return out
 }
 
 func point(b []byte) [2]float32 {
@@ -62,25 +102,35 @@ func (g *DB) Node(i int, lang string) structures.Place {
 }
 
 func (g *DB) node(i, k int) structures.Place {
-	m := g.d[details][15*i:]
-	reg, sub := g.region(i, k)
+	// A region record starts with timezone and country, then one region and
+	// subregion per language.
+	m := g.d[regions][u32(g.d[regionRef][4*i:]):]
+	r := reader(m[7:])
+	for j := 0; j < 2*k; j++ {
+		r.take(int(u16(r.take(2))))
+	}
+	reg := r.take(int(u16(r.take(2))))
+	sub := r.take(int(u16(r.take(2))))
 	p := point(g.d[coords][8*i:])
 	box := [4]float32{p[0], p[1], p[0], p[1]}
-	if off := u32(m[11:]); off > 0 {
-		v := g.d[boxes][off-1:]
+	if v := sparse(g.d[boxes], 20, i); v != nil {
 		for j := range box {
 			box[j] = math.Float32frombits(u32(v[4*j:]))
 		}
 	}
+	var pop uint32
+	if v := sparse(g.d[population], 8, i); v != nil {
+		pop = u32(v)
+	}
 	zone := "Etc/UTC"
-	if z := int(u16(m[8:])); z < len(utils.TimezoneNames) {
+	if z := int(u16(m)); z < len(utils.TimezoneNames) {
 		zone = utils.TimezoneNames[z]
 	}
 	return structures.Place{
 		ID: g.id(i), DocumentID: int64(i),
-		Name: string(g.name(i, k)), Region: string(reg), SubRegion: string(sub),
-		Country: mapping.GetCountryCode(int(m[10])), Timezone: zone,
-		Population: u32(m[4:]), Coordinates: p, BoundingBox: box,
+		Name: string(g.d.name(i, k)), Region: string(reg), SubRegion: string(sub),
+		Country: mapping.GetCountryCode(int(m[2])), Timezone: zone,
+		Population: pop, Coordinates: p, BoundingBox: box,
 		Rank: int(u16(g.d[ranks][i*2:])),
 	}
 }
@@ -171,6 +221,8 @@ func (g *DB) fuzzy(q string, distance int, emit func(int)) {
 			streams = append(streams, postingStream{first, r})
 		}
 	}
+	var buf [64]byte
+	over := g.d[fuzzyRef]
 	// Merge sorted posting lists. Repeated query trigrams count repeatedly.
 	for j := len(streams)/2 - 1; j >= 0; j-- {
 		sink(streams, j)
@@ -191,8 +243,19 @@ func (g *DB) fuzzy(q string, distance int, emit func(int)) {
 		if c < (len(v)-2)/2 {
 			continue
 		}
-		offsets := g.d[fuzzyRef][int(id)*4:]
-		t := g.d[fuzzyText][u32(offsets):u32(offsets[4:])]
+		// The comparison text is the normalized default name. Only documents
+		// whose legacy index stored something else carry an explicit text.
+		// Candidates arrive in ascending order, so the overrides are walked once.
+		for len(over) > 0 && int(u32(over)) < id {
+			over = over[8:]
+		}
+		var t []byte
+		if len(over) > 0 && int(u32(over)) == id {
+			r := reader(g.d[fuzzyText][u32(over[4:]):])
+			t = r.str()
+		} else {
+			t = normalize(buf[:0], g.d.name(id, 0), len(v)+distance)
+		}
 		if len(t) > 0 && within(v, t, distance) {
 			emit(int(id))
 		}
@@ -288,7 +351,7 @@ func (g *DB) Search(q, lang string, limit int) (int, iter.Seq[structures.Place])
 		if bounded && len(top) == limit && rank < top[limit-1].rank {
 			return
 		}
-		c := candidate{i, rank, g.name(i, k)}
+		c := candidate{i, rank, g.d.name(i, k)}
 		if !bounded {
 			top = append(top, c)
 			return

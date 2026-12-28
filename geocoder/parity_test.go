@@ -10,6 +10,15 @@ import (
 
 // Optional comparison against a complete legacy database. Do not run this
 // inside a memory-limited server container: both readers are open at once.
+// Document numbers are internal and differ between formats. Everything a
+// client can see must match.
+func visible(result map[string]interface{}) map[string]interface{} {
+	for i := range result["results"].([]Node) {
+		result["results"].([]Node)[i].DocumentID = 0
+	}
+	return result
+}
+
 func TestWorldParity(t *testing.T) {
 	legacy, compact := os.Getenv("TEST_GPKG"), os.Getenv("TEST_GOC")
 	if legacy == "" || compact == "" {
@@ -35,11 +44,13 @@ func TestWorldParity(t *testing.T) {
 		lang := langs[j%len(langs)]
 		id := old.nSearch.Nodes[i].ID
 		a, ok := db.LookupNode(id, lang)
-		if !ok || a != old.GetNode(id, lang) {
+		b := old.GetNode(id, lang)
+		a.DocumentID, b.DocumentID = 0, 0
+		if !ok || a != b {
 			t.Fatalf("node %d, language %s", id, lang)
 		}
 		lat, lng := float64(rng.Float32()*180-90), float64(rng.Float32()*360-180)
-		if !reflect.DeepEqual(old.Reverse(lat, lng, lang), db.Reverse(lat, lng, lang)) {
+		if !reflect.DeepEqual(visible(old.Reverse(lat, lng, lang)), visible(db.Reverse(lat, lng, lang))) {
 			t.Fatalf("reverse %f, %f, language %s", lat, lng, lang)
 		}
 	}
@@ -60,7 +71,7 @@ func TestWorldParity(t *testing.T) {
 		lang := langs[j%len(langs)]
 		want, _ := old.Search(query, limit, false, lang)
 		got, _ := db.Search(query, limit, false, lang)
-		if !reflect.DeepEqual(got, want) {
+		if !reflect.DeepEqual(visible(got), visible(want)) {
 			t.Fatalf("search %q, limit %d, language %s", query, limit, lang)
 		}
 	}

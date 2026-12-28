@@ -67,6 +67,10 @@ func fixture(t *testing.T, suffix string) string {
 		points = append(points, structures.NewPoint(int64(i), p))
 		dm[id] = int32(i)
 		trie.Insert(int64(i), original)
+		if i == 3 {
+			// The legacy index keeps the first text of a document.
+			idx.AddDocument(int64(i), "Other Text")
+		}
 		idx.AddDocument(int64(i), original)
 		if i == 2 {
 			trie.Insert(int64(i), "Town Alias")
@@ -115,6 +119,15 @@ func TestDatabaseVersionDetection(t *testing.T) {
 	}
 }
 
+// Document numbers are internal and differ between formats. Everything a
+// client can see must match.
+func visible(result map[string]interface{}) map[string]interface{} {
+	for i := range result["results"].([]geocoder.Node) {
+		result["results"].([]geocoder.Node)[i].DocumentID = 0
+	}
+	return result
+}
+
 func TestFormatParity(t *testing.T) {
 	legacy := fixture(t, ".gpkg")
 	converted := filepath.Join(t.TempDir(), "converted.bin")
@@ -125,23 +138,25 @@ func TestFormatParity(t *testing.T) {
 	old := openFixture(t, legacy)
 	for _, path := range []string{converted, fixture(t, ".goc")} {
 		db := openFixture(t, path)
-		for _, q := range []string{"Berlin", "Berln", "BELRIN", "東京", "Town", "town 0", "  TOWN 1 ", "missing", ""} {
+		for _, q := range []string{"Berlin", "Berln", "BELRIN", "東京", "Town", "town 0", "other txt", "Othr Text", "  TOWN 1 ", "missing", ""} {
 			for _, lang := range []string{"name", "de", "en", "unsupported"} {
 				for _, limit := range []int{-1, 0, 1, 10, 20, 100, 101, 500} {
 					want, _ := old.Search(q, limit, false, lang)
 					got, _ := db.Search(q, limit, false, lang)
-					if !reflect.DeepEqual(got, want) {
+					if !reflect.DeepEqual(visible(got), visible(want)) {
 						t.Fatalf("query %q, lang %s, limit %d: different results", q, lang, limit)
 					}
 				}
 			}
 		}
 		for i := 0; i < 150; i++ {
-			if !reflect.DeepEqual(db.Reverse(0, float64(i), "de"), old.Reverse(0, float64(i), "de")) {
+			if !reflect.DeepEqual(visible(db.Reverse(0, float64(i), "de")), visible(old.Reverse(0, float64(i), "de"))) {
 				t.Fatal("reverse", i)
 			}
 			id := int64(10000000000 + 150 - i)
-			if db.GetNode(id, "en") != old.GetNode(id, "en") {
+			a, b := db.GetNode(id, "en"), old.GetNode(id, "en")
+			a.DocumentID, b.DocumentID = 0, 0
+			if a != b {
 				t.Fatal("lookup", i)
 			}
 		}
@@ -222,7 +237,8 @@ func TestInvalidFiles(t *testing.T) {
 			case "offset":
 				le.PutUint64(b[16:], 1<<63)
 			case "badID":
-				col := b[16+2*16:]
+				// The last section holds document references for the KD order.
+				col := b[16+16*(le.Uint32(b[12:])-1):]
 				off, size := le.Uint64(col), uint64(le.Uint32(col[8:]))
 				le.PutUint32(b[off:], 99999)
 				le.PutUint32(col[12:], crc32.ChecksumIEEE(b[off:off+size]))

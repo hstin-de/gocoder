@@ -2,10 +2,13 @@ package goc
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/binary"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"syscall"
 )
@@ -98,52 +101,68 @@ func (d *image) build(b []byte) int {
 	nl := len(readLanguages(d[languages])) + 1
 	raw := b[h[0]:h[2]]
 	stringsData := b[h[2]:h[4]]
-	d.buildPlaces(raw, stringsData, n, nl)
-	d.buildPrefix(b[h[6]:h[8]], n)
-	d.buildFuzzy(b[h[8]:h[8]+h[9]], n)
-	d.buildKD(b[h[8]+h[9]:], n)
+	moved := d.buildPlaces(raw, stringsData, n, nl)
+	d.buildPrefix(b[h[6]:h[8]], moved)
+	d.buildFuzzy(b[h[8]:h[8]+h[9]], moved)
+	d.buildKD(b[h[8]+h[9]:], moved)
 	return n
 }
 
-func (d *image) buildPlaces(raw, stringsData []byte, n, nl int) {
-	sets := map[string]uint32{}
-	ids := make([]uint32, n)
-	for i := range ids {
-		x := raw[i*64:]
-		ids[i] = uint32(i)
-		d[osm] = append(d[osm], x[:8]...)
-		d[ranks] = append(d[ranks], x[28:30]...)
-		d.ref(nameRef, len(d[names]))
-		require(u64(x[8:]) < uint64(len(stringsData)) && u64(x[16:]) < uint64(len(stringsData)), "string offset")
-		d[names] = putName(d[names], stringsData[u64(x[8:]):], nl)
-		region := group(stringsData[u64(x[16:]):], 2*nl)
-		off, ok := sets[string(region)]
-		if !ok {
-			off = small(len(d[regions]))
-			sets[string(region)] = off
-			d[regions] = append(d[regions], region...)
-		}
-		d[details] = le.AppendUint32(d[details], off)
-		d[details] = append(d[details], x[24:28]...)
-		d[details] = append(d[details], x[30:33]...)
-		d[coords] = append(d[coords], x[36:44]...)
-		box := 0
-		if !bytes.Equal(x[36:44], x[44:52]) || !bytes.Equal(x[36:44], x[52:60]) {
-			box = len(d[boxes]) + 1
-			d[boxes] = append(d[boxes], x[44:60]...)
-		}
-		d.ref(details, box)
+// Identical records are stored once and shared by offset.
+func (d *image) shared(s int, seen map[string]uint32, rec []byte) int {
+	off, ok := seen[string(rec)]
+	if !ok {
+		off = small(len(d[s]))
+		seen[string(rec)] = off
+		d[s] = append(d[s], rec...)
 	}
-	sort.Slice(ids, func(i, j int) bool { return u64(d[osm][int(ids[i])*8:]) < u64(d[osm][int(ids[j])*8:]) })
-	for i, id := range ids {
-		if i > 0 {
-			require(u64(d[osm][int(id)*8:]) != u64(d[osm][int(ids[i-1])*8:]), "duplicate OSM ID")
-		}
-		d.ref(sorted, int(id))
-	}
+	return int(off)
 }
 
-func (d *image) buildPrefix(data []byte, n int) {
+// Documents are renumbered in OSM ID order so an ID lookup needs no separate
+// index. The result maps each legacy document to its new number.
+func (d *image) buildPlaces(raw, stringsData []byte, n, nl int) []uint32 {
+	id := func(doc uint32) uint64 { return u64(raw[int(doc)*64:]) }
+	order := make([]uint32, n)
+	for i := range order {
+		order[i] = uint32(i)
+	}
+	sort.Slice(order, func(i, j int) bool { return id(order[i]) < id(order[j]) })
+	moved := make([]uint32, n)
+	nameAt, regionAt := map[string]uint32{}, map[string]uint32{}
+	var rec []byte
+	for i, doc := range order {
+		x := raw[int(doc)*64:]
+		moved[doc] = uint32(i)
+		key := id(doc)
+		if i == 0 || key>>32 != id(order[i-1])>>32 {
+			d[osmHigh] = le.AppendUint32(d[osmHigh], uint32(key>>32))
+			d.ref(osmHigh, i)
+		} else {
+			require(key != id(order[i-1]), "duplicate OSM ID")
+		}
+		d[osm] = le.AppendUint32(d[osm], uint32(key))
+		d[ranks] = append(d[ranks], x[28:30]...)
+		require(u64(x[8:]) < uint64(len(stringsData)) && u64(x[16:]) < uint64(len(stringsData)), "string offset")
+		rec = putName(rec[:0], stringsData[u64(x[8:]):], nl)
+		d.ref(nameRef, d.shared(names, nameAt, rec))
+		rec = append(rec[:0], x[30:33]...)
+		rec = append(rec, group(stringsData[u64(x[16:]):], 2*nl)...)
+		d.ref(regionRef, d.shared(regions, regionAt, rec))
+		if u32(x[24:]) != 0 {
+			d.ref(population, i)
+			d[population] = append(d[population], x[24:28]...)
+		}
+		d[coords] = append(d[coords], x[36:44]...)
+		if !bytes.Equal(x[36:44], x[44:52]) || !bytes.Equal(x[36:44], x[52:60]) {
+			d.ref(boxes, i)
+			d[boxes] = append(d[boxes], x[44:60]...)
+		}
+	}
+	return moved
+}
+
+func (d *image) buildPrefix(data []byte, moved []uint32) {
 	trie := reader(data)
 	words := 0
 	var last []byte
@@ -176,8 +195,8 @@ func (d *image) buildPrefix(data []byte, n int) {
 			d[lex] = put(d[lex], cnt)
 			for i := 0; i < cnt; i++ {
 				doc := trie.num()
-				require(doc >= 0 && doc < n, "prefix id")
-				d.ref(docs, doc)
+				require(doc >= 0 && doc < len(moved), "prefix id")
+				d.ref(docs, int(moved[doc]))
 			}
 			last = v
 			words++
@@ -191,34 +210,55 @@ func (d *image) buildPrefix(data []byte, n int) {
 	require(len(trie) == 0, "trie tail")
 }
 
-func (d *image) buildFuzzy(data []byte, n int) {
+func (d *image) buildFuzzy(data []byte, moved []uint32) {
+	n := len(moved)
 	idx := reader(data)
 	gc := idx.num()
+	var list []uint32
 	for j := 0; j < gc; j++ {
 		key := idx.take(idx.num())
 		require(len(key) == 3, "ngram")
 		d[grams] = append(d[grams], key...)
 		d.ref(grams, len(d[postings]))
-		lastID := 0
-		cnt := idx.num()
-		for k := 0; k < cnt; k++ {
+		list = list[:0]
+		for k := idx.num(); k > 0; k-- {
 			id := idx.num()
-			require(id < n && id >= lastID, "posting order")
-			d[postings] = put(d[postings], id-lastID)
-			lastID = id
+			require(id < n, "posting id")
+			list = append(list, moved[id])
+		}
+		slices.Sort(list)
+		last := uint32(0)
+		for _, id := range list {
+			d[postings] = put(d[postings], int(id-last))
+			last = id
 		}
 	}
 	require(idx.num() == n, "fuzzy count")
+	type override struct {
+		doc  uint32
+		text []byte
+	}
+	var differing []override
+	var buf []byte
 	for j := 0; j < n; j++ {
 		require(idx.num() == j, "fuzzy id")
-		d.ref(fuzzyRef, len(d[fuzzyText]))
-		d[fuzzyText] = append(d[fuzzyText], idx.take(idx.num())...)
+		t := idx.take(idx.num())
+		buf = normalize(buf[:0], d.name(int(moved[j]), 0), math.MaxInt)
+		if !bytes.Equal(t, buf) {
+			differing = append(differing, override{moved[j], t})
+		}
 	}
-	d.ref(fuzzyRef, len(d[fuzzyText]))
+	slices.SortFunc(differing, func(a, b override) int { return cmp.Compare(a.doc, b.doc) })
+	for _, o := range differing {
+		d.ref(fuzzyRef, int(o.doc))
+		d.ref(fuzzyRef, len(d[fuzzyText]))
+		d[fuzzyText] = text(d[fuzzyText], o.text)
+	}
 	require(len(idx) == 0, "index tail")
 }
 
-func (d *image) buildKD(data []byte, n int) {
+func (d *image) buildKD(data []byte, moved []uint32) {
+	n := len(moved)
 	tree := reader(data)
 	d[kd] = make([]byte, n*4)
 	var place func(int, int, int)
@@ -229,8 +269,10 @@ func (d *image) buildKD(data []byte, n int) {
 			return
 		}
 		mid := (a + z) / 2
-		id := tree.num()
-		require(id >= 0 && id < n && bytes.Equal(tree.take(8), d[coords][id*8:id*8+8]) && int(u32(tree.take(4))) == axis, "KD mismatch")
+		legacy := tree.num()
+		require(legacy < n, "KD document")
+		id := int(moved[legacy])
+		require(bytes.Equal(tree.take(8), d[coords][id*8:id*8+8]) && int(u32(tree.take(4))) == axis, "KD mismatch")
 		le.PutUint32(d[kd][mid*4:], small(id))
 		place(a, mid, 1-axis)
 		place(mid+1, z, 1-axis)

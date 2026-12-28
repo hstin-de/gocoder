@@ -10,7 +10,7 @@ original index.
 ## Layout
 
 The first 4096 bytes hold the eight-byte signature, a 32-bit place count, a
-32-bit section count, 18 directory entries and a CRC32 over the first 4092
+32-bit section count, 19 directory entries and a CRC32 over the first 4092
 bytes. Each entry holds an absolute 64-bit offset, a 32-bit length and a CRC32
 of the section contents. The fields use little-endian encoding and the IEEE CRC
 polynomial. Sections start at multiples of 4096 bytes and must each be smaller
@@ -19,13 +19,18 @@ than 4 GiB. CRCs detect accidental corruption. Use files from a trusted source.
 | Data | Encoding |
 | --- | --- |
 | Languages | Default name plus up to 15 additional languages |
-| IDs and rank | 64-bit OSM IDs, sorted 32-bit document references and 16-bit ranks in separate columns |
-| Names | One offset per document, a language mask, base name and differing translations |
-| Details | Shared region offset, population, timezone, country, optional box offset |
-| Geometry | Original float32 coordinates and boxes. A zero box offset repeats the point twice |
+| IDs | Documents are numbered in OSM ID order. A directory lists each distinct upper 32 bits with its first document, a column holds the lower 32 bits |
+| Rank | One 16-bit rank per document |
+| Names | One offset per document into records that hold a language mask, the base name and differing translations. Identical records are stored once |
+| Regions | One offset per document into records that hold timezone, country and the region names per language. Identical records are stored once |
+| Population and boxes | Only documents with a value are stored, as sorted document references followed by the value. A document without a box repeats its point twice |
+| Geometry | Original float32 coordinates |
 | Prefix lookup | Sorted UTF-8 keys. Every 64th key is complete. Others share an initial byte sequence with the previous key. Two bounds identify a range of document IDs |
-| Fuzzy lookup | Trigram directory, delta-coded variable-length IDs, offsets and normalized comparison text |
+| Fuzzy lookup | Trigram directory and delta-coded variable-length IDs. The comparison text is the base name in lower-case ASCII with every other run of bytes replaced by one space. Documents whose legacy text differs keep that text in a sorted override table |
 | Reverse lookup | Median document at each interval midpoint, alternating split axes |
+
+Document numbers are internal. They differ from the legacy file and never
+appear in a response.
 
 The converter writes a temporary file, syncs it and creates a hard link at
 the destination. Choose a filesystem supporting hard links and a fresh output
@@ -69,19 +74,22 @@ fixtures and does not require either world database.
 ## Local load test
 
 The test converted a local world file with 4,597,196 places from 2,974,774,491
-bytes to 465,047,552 bytes. The Linux container ran with the limits shown
-above, without a Go memory limit. A fresh copy of the database was synced
-and its clean pages were advised out of the host cache before startup.
-Initialization including validation took 0.97 seconds.
+bytes to 307,376,128 bytes. The server ran in a cgroup v2 limited to 768 MiB
+without swap and without a Go memory limit. The clean pages of the database
+were advised out of the host cache before startup. Initialization including
+validation took 0.43 seconds.
 
-After checking 200 query and language combinations against legacy responses,
-16 local clients ran for 120 seconds. The mix repeated those combinations,
-bypassed the cache for roughly half of those requests, and included reverse,
-ID, short-page and full Berlin queries. About 5% of requests used random
-numeric strings. All 1,808,859 requests succeeded. The 95th percentile latency
-was 3.60 ms. The container's cgroup v2 memory.peak reached 472 MiB, including
-the mapped file. A subsequent single request for `/?q=a&complete=true` returned
-238,935 rows and brought that peak to 500 MiB. No OOM kills or restarts occurred.
+The world parity test passed against the legacy file. Eight local clients
+then ran for 120 seconds without the result cache. The mix drew random places: 60% prefix queries, 10% queries with two
+swapped letters, 20% reverse lookups and 10% ID lookups. All 962,742 requests
+succeeded. The 95th percentile latency was 5.08 ms. The cgroup memory.peak
+reached 329 MiB, including the mapped file. A subsequent single request for
+`/?q=a&complete=true` returned 238,935 rows and brought that peak to 358 MiB.
+No OOM kills occurred.
+
+The same mix with lower limits and a cold cache still answered every request.
+Throughput fell from 8,007 requests per second without a limit to 6,168 at
+256 MiB, 2,437 at 128 MiB and 382 at 64 MiB.
 
 These figures describe this dataset and request mix. The test did not simulate
 concurrent large exports, sustained production traffic or database generation.

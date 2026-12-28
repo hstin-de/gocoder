@@ -13,15 +13,16 @@ import (
 const Magic = "GOCDB002"
 const (
 	languages = iota
+	osmHigh
 	osm
-	sorted
 	ranks
 	nameRef
 	names
-	details
+	regionRef
+	regions
+	population
 	coords
 	boxes
-	regions
 	lexRef
 	lex
 	docs
@@ -33,7 +34,7 @@ const (
 	sections
 )
 
-var labels = []string{"languages", "OSM IDs", "ID lookup", "ranks", "name offsets", "names", "attributes", "coordinates", "bounding boxes", "regions", "prefix directory", "prefix strings", "prefix IDs", "trigrams", "delta postings", "fuzzy offsets", "fuzzy texts", "KD order"}
+var labels = []string{"languages", "OSM ID directory", "OSM IDs", "ranks", "name offsets", "names", "region offsets", "regions", "population", "coordinates", "bounding boxes", "prefix directory", "prefix strings", "prefix IDs", "trigrams", "delta postings", "fuzzy overrides", "fuzzy texts", "KD order"}
 
 const blockSize = 64
 
