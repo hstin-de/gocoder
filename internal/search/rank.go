@@ -88,7 +88,7 @@ func (m Match) Bonus(display, local []byte, translations iter.Seq[[]byte]) int {
 	if m.Kind == Exact {
 		// Short aliases in unrelated languages frequently collide with the
 		// first few letters of the name shown to the user.
-		return m.Weight - 150
+		return m.Weight - 200
 	}
 	return max(best, 80)
 }

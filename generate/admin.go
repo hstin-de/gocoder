@@ -80,6 +80,10 @@ func LoadAdminAreas() AdminTree {
 		namesMap["placetype"] = placetype
 		namesMap["country"] = ugeojson.Properties.MustString("wof:country", "")
 		namesMap["name"] = ugeojson.Properties.MustString("name", "")
+		// wof:country names the sovereign state, e.g. NZ for the Cook Islands.
+		if iso := ugeojson.Properties.MustString("iso:country", ""); placetype == "dependency" && len(iso) == 2 && iso[0] != 'X' {
+			namesMap["country"] = iso
+		}
 
 		var officialLanguages []string
 
@@ -160,67 +164,66 @@ func LoadAdminAreas() AdminTree {
 	return adminTrees
 }
 
+func (d DataAdminArea) contains(p orb.Point) bool {
+	switch g := d.Geometry.(type) {
+	case orb.Polygon:
+		return planar.PolygonContains(g, p)
+	case orb.MultiPolygon:
+		return planar.MultiPolygonContains(g, p)
+	}
+	return false
+}
+
+func (d DataAdminArea) size() float64 {
+	b := d.Geometry.Bound()
+	return (b.Max[0] - b.Min[0]) * (b.Max[1] - b.Min[1])
+}
+
+// Placeholder codes for disputed areas are not in the country table.
+func (d DataAdminArea) country() string {
+	if mapping.GetCountryNumber(d.Names["country"]) == 0 {
+		return ""
+	}
+	return d.Names["country"]
+}
+
 func (a AdminTree) GetCounty(lat, lng float64) AdminArea {
-	var adminAreas map[string]DataAdminArea = make(map[string]DataAdminArea)
-	var country string = ""
+	adminAreas := make(map[string]DataAdminArea)
+	country := ""
+	point := orb.Point{lng, lat}
 
+	// Source areas overlap, e.g. Guangdong covers Macau. The smallest one is
+	// the most specific.
 	a.adminTree.Search([2]float64{lng, lat}, [2]float64{lng, lat}, func(min, max [2]float64, data interface{}) bool {
-		geojson := data.(DataAdminArea)
-		if geojson.Geometry.GeoJSONType() == "Polygon" {
-			polygon := geojson.Geometry.(orb.Polygon)
-			if planar.PolygonContains(polygon, orb.Point{lng, lat}) {
-				adminAreas[geojson.Placetype] = geojson
-				if geojson.Names["country"] != "" && country == "" {
-					country = geojson.Names["country"]
-				}
-			}
-
-		} else if geojson.Geometry.GeoJSONType() == "MultiPolygon" {
-			multiPolygon := geojson.Geometry.(orb.MultiPolygon)
-			for _, polygon := range multiPolygon {
-				if planar.PolygonContains(polygon, orb.Point{lng, lat}) {
-					adminAreas[geojson.Placetype] = geojson
-					if geojson.Names["country"] != "" && country == "" {
-						country = geojson.Names["country"]
-					}
-				}
-			}
+		area := data.(DataAdminArea)
+		if best, ok := adminAreas[area.Placetype]; ok && best.size() <= area.size() {
+			return true
 		}
-
-		_, okRegion := adminAreas["region"]
-
-		_, okCounty := adminAreas["county"]
-
-		if okRegion && okCounty {
-			return false
+		if area.contains(point) {
+			adminAreas[area.Placetype] = area
 		}
-
 		return true
 	})
+	region, hasRegion := adminAreas["region"]
+	county, hasCounty := adminAreas["county"]
+	if hasRegion && hasCounty && region.country() != "" && county.country() != "" &&
+		region.country() != county.country() && county.size() > region.size() {
+		delete(adminAreas, "county")
+	}
+	if hasRegion {
+		country = region.country()
+	}
+	if country == "" && hasCounty {
+		country = county.country()
+	}
 
 	if country == "" {
 		a.countryTree.Search([2]float64{lng, lat}, [2]float64{lng, lat}, func(min, max [2]float64, data interface{}) bool {
-			geojson := data.(DataAdminArea)
-			if geojson.Geometry.GeoJSONType() == "Polygon" {
-				polygon := geojson.Geometry.(orb.Polygon)
-				if planar.PolygonContains(polygon, orb.Point{lng, lat}) {
-					if geojson.Names["country"] != "" {
-						country = geojson.Names["country"]
-						return false
-					}
-				}
-			} else if geojson.Geometry.GeoJSONType() == "MultiPolygon" {
-				multiPolygon := geojson.Geometry.(orb.MultiPolygon)
-				for _, polygon := range multiPolygon {
-					if planar.PolygonContains(polygon, orb.Point{lng, lat}) {
-						if geojson.Names["country"] != "" {
-							country = geojson.Names["country"]
-							return false
-						}
-					}
-				}
+			area := data.(DataAdminArea)
+			if area.country() != "" && area.contains(point) {
+				country = area.country()
+				return false
 			}
-
 			return true
 		})
 	}

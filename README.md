@@ -114,7 +114,7 @@ Generation includes:
 
 1. Administrative boundary extraction.
 2. Who's On First area processing.
-3. OpenStreetMap node enrichment.
+3. OpenStreetMap node enrichment. Missing population and Wikidata tags are filled in from the municipal boundary with the same name.
 4. Index building (Trie, KD-Tree).
 5. Binary database serialization.
 
@@ -229,6 +229,6 @@ go vet ./...
 
 ## Licensing
 
-This service processes data subject to licenses from OpenStreetMap, Who's On First, and Wikimedia. Ensure compliance with their respective licenses.
+The source code is released under the [MIT License](LICENSE). This does not cover the data.
 
-gocoder is released under the [MIT License](LICENSE).
+A generated database is a derivative of OpenStreetMap. Publish it only under the [Open Database License 1.0](https://opendatacommons.org/licenses/odbl/1-0/) and keep the [notices](NOTICE) with it. Applications that use Gocoder must credit [OpenStreetMap contributors](https://www.openstreetmap.org/copyright). Region names come from [Who's On First](https://whosonfirst.org/docs/licenses/), which includes sources that require attribution.

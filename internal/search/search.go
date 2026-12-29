@@ -17,6 +17,17 @@ func Normalize(s string) string {
 // The dictionary already contains lowercase keys. Avoid allocating a slice
 // of fields for every key when opening a world file.
 func canonical(s string) string {
+	for _, r := range s {
+		if isApostrophe(r) {
+			s = strings.Map(func(r rune) rune {
+				if isApostrophe(r) {
+					return '\''
+				}
+				return r
+			}, s)
+			break
+		}
+	}
 	for i, r := range s {
 		if r == ' ' {
 			if i != 0 && i+1 < len(s) && s[i-1] != ' ' {
@@ -29,6 +40,15 @@ func canonical(s string) string {
 		break
 	}
 	return norm.NFC.String(s)
+}
+
+// OSM and phone keyboards disagree on which apostrophe to use.
+func isApostrophe(r rune) bool {
+	switch r {
+	case '`', '´', '‘', '’', 'ʻ', 'ʼ', '′':
+		return true
+	}
+	return false
 }
 
 // Keep the original key first. Only try a bounded number of alternative
@@ -132,8 +152,8 @@ func (f *Folded) Visit(q string, src Source, prepare func(int), add func(int, Ma
 	found := 0
 	// When several full spellings compete and most postings are exact,
 	// a local name gets a small edge over a translated namesake. Avoid
-	// boosting tiny exact matches in a broad autocomplete query.
-	exactMatch := Match{Kind: Exact, keys: keys, Weight: 500, preferLocal: exact > 1 && exact >= total-exact}
+	// boosting tiny exact matches in a short, broad autocomplete query.
+	exactMatch := Match{Kind: Exact, keys: keys, Weight: 500, preferLocal: exact > 1 && (n >= 6 || exact >= total-exact)}
 	prefixMatch := Match{Kind: Prefix, keys: keys, Weight: 430}
 	// Short names often collide with the beginning of a much larger city.
 	if n <= 4 {

@@ -16,3 +16,14 @@ func TestAlternateNames(t *testing.T) {
 		t.Fatalf("got %q, want %q", got, want)
 	}
 }
+
+func TestLocalizedNameKeepsDisplayedLabel(t *testing.T) {
+	tags := map[string]string{
+		"name": "London", "name:zh": "伦敦;倫敦",
+		"alt_name": "Londres;Londyn", "short_name": "London",
+	}
+	want := []string{"londres", "londyn", "伦敦", "伦敦;倫敦", "倫敦"}
+	if got := alternateNames(tags); !slices.Equal(got, want) {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}

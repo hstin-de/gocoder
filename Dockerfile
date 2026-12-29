@@ -39,6 +39,7 @@ WORKDIR /root/
 
 # Copy the binary from builder stage
 COPY --from=builder /app/gocoder .
+COPY LICENSE NOTICE ./
 
 # Expose port (adjust as needed)
 EXPOSE 3000

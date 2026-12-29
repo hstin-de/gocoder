@@ -78,6 +78,13 @@ func alternateNames(tags map[string]string) []string {
 		if key == "name" || (family != "name" && family != "alt_name" && family != "short_name") {
 			continue
 		}
+		// Localized names are displayed verbatim. Keep the full label
+		// searchable as well as each semicolon-separated spelling.
+		if family == "name" && strings.Contains(value, ";") {
+			if label := search.Normalize(value); label != "" && label != base {
+				names = append(names, label)
+			}
+		}
 		for _, part := range strings.Split(value, ";") {
 			if name := search.Normalize(part); name != "" && name != base {
 				names = append(names, name)
@@ -120,6 +127,7 @@ func GenerateDatabase() {
 
 	refBBoxMap = LoadBoundingBoxes()
 	adminTree = LoadAdminAreas()
+	boundaries := loadBoundaryTags()
 
 	stringStore, err := structures.NewNames()
 	if err != nil {
@@ -151,6 +159,7 @@ func GenerateDatabase() {
 				}
 
 				tags := node.Tags.Map()
+				completeTags(tags, boundaries[int64(node.ID)])
 
 				// POPULATION
 				tmpNode.Population = utils.ParseStringAsNumber(tags["population"])

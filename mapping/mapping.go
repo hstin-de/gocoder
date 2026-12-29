@@ -476,6 +476,7 @@ var PlaceRank = map[string]int{
 	"plot":              500,
 	"town":              850,
 	"village":           800,
+	"municipality":      800,
 	"hamlet":            750,
 	"isolated_dwelling": 300,
 	"farm":              300,
