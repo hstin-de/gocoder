@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 
+	"hstin/gocoder/internal/search"
 	"hstin/gocoder/mapping"
 	"hstin/gocoder/structures"
 	"hstin/gocoder/utils"
@@ -135,42 +136,58 @@ func (g *DB) node(i, k int) structures.Place {
 	}
 }
 
-// Search the first full key of each 64-key block, then decode one block.
-func (g *DB) bound(q []byte, upper bool) int {
-	dir := g.d[lexRef]
-	table := g.d[lex]
-	pass := func(v []byte) bool {
-		if upper && len(v) >= len(q) {
-			return bytes.Compare(v[:len(q)], q) > 0
+// Find the block containing q, then decode at most 64 keys. Lower
+// bounds also report the exact posting count. Include a block whose
+// first key equals q, including the very first block in the file.
+func (g *DB) bound(q []byte, upper bool) (int, int) {
+	dir, table := g.d[lexRef], g.d[lex]
+	compare := func(key []byte) int {
+		if upper && len(key) > len(q) {
+			key = key[:len(q)]
 		}
-		return bytes.Compare(v, q) >= 0
+		return bytes.Compare(key, q)
 	}
 	block := sort.Search(len(dir)/8, func(j int) bool {
 		r := reader(table[u32(dir[8*j:]):])
 		r.variable()
-		return pass(r.str())
+		return compare(r.str()) > 0
 	}) - 1
 	if block < 0 {
-		return 0
+		return 0, 0
 	}
 	r := reader(table[u32(dir[8*block:]):])
 	pos := int(u32(dir[8*block+4:]))
 	var buf [128]byte
-	v := buf[:0]
+	key := buf[:0]
 	for j := 0; j < blockSize && len(r) > 0; j++ {
 		shared := r.variable()
-		v = append(v[:shared], r.str()...)
-		if pass(v) {
+		key = append(key[:shared], r.str()...)
+		count := r.variable()
+		cmp := compare(key)
+		if cmp > 0 {
 			break
 		}
-		pos += r.variable()
+		if !upper && cmp == 0 {
+			return pos, count
+		}
+		pos += count
 	}
-	return pos
+	return pos, 0
 }
 
-func (g *DB) prefix(q string) []byte {
+func (g *DB) prefix(q string) search.Matches {
 	v := []byte(q)
-	return g.d[docs][4*g.bound(v, false) : 4*g.bound(v, true)]
+	lo, exact := g.bound(v, false)
+	hi, _ := g.bound(v, true)
+	raw := g.d[docs][4*lo : 4*hi]
+	return search.Matches{Count: hi - lo, Exact: exact, ID: func(i int) int { return int(u32(raw[i*4:])) }}
+}
+
+func (g *DB) exact(key string, emit func(int)) {
+	start, n := g.bound([]byte(key), false)
+	for j := start; j < start+n; j++ {
+		emit(int(u32(g.d[docs][4*j:])))
+	}
 }
 
 var nonAlphanumeric = regexp.MustCompile("[^a-z0-9]+")
@@ -197,7 +214,7 @@ func sink(s []postingStream, j int) {
 	}
 }
 
-func (g *DB) fuzzy(q string, distance int, emit func(int)) {
+func (g *DB) fuzzy(q string, distance int, emit func(int, int)) {
 	v := strings.TrimSpace(nonAlphanumeric.ReplaceAllString(q, " "))
 	if len(v) < 3 {
 		return
@@ -256,16 +273,18 @@ func (g *DB) fuzzy(q string, distance int, emit func(int)) {
 		} else {
 			t = normalize(buf[:0], g.d.name(id, 0), len(v)+distance)
 		}
-		if len(t) > 0 && within(v, t, distance) {
-			emit(int(id))
+		if len(t) > 0 {
+			if edits := editDistance(v, t, distance); edits <= distance {
+				emit(id, edits)
+			}
 		}
 	}
 }
 
 // Levenshtein with a band as wide as the requested edit distance (1 or 2).
-func within(a string, b []byte, k int) bool {
+func editDistance(a string, b []byte, k int) int {
 	if len(a) > len(b)+k || len(b) > len(a)+k {
-		return false
+		return k + 1
 	}
 	var prev, next [7]int
 	for j := range prev {
@@ -293,11 +312,11 @@ func within(a string, b []byte, k int) bool {
 			best = min(best, next[p])
 		}
 		if best > k {
-			return false
+			return k + 1
 		}
 		prev = next
 	}
-	return prev[len(b)-len(a)+k+1] <= k
+	return prev[len(b)-len(a)+k+1]
 }
 
 type candidate struct {
@@ -309,12 +328,14 @@ type candidate struct {
 // but materialize only the requested results.
 func (g *DB) Search(q, lang string, limit int) (int, iter.Seq[structures.Place]) {
 	k := g.langs[lang]
-	raw := g.prefix(q)
+
 	var mask []uint64
 	smallSet := map[int]bool{}
 	// For broad prefixes use one bit per document instead of a large map.
-	if len(raw)/4 > 20000 {
-		mask = make([]uint64, (g.n+63)/64)
+	prepare := func(count int) {
+		if count > 20000 {
+			mask = make([]uint64, (g.n+63)/64)
+		}
 	}
 	found := 0
 	// Insertion sort keeps the common autocomplete limits bounded.
@@ -329,29 +350,27 @@ func (g *DB) Search(q, lang string, limit int) (int, iter.Seq[structures.Place])
 		}
 		return g.id(c.idx) < g.id(o.idx)
 	}
-	add := func(i, bonus int) {
-		if mask != nil {
-			word := &mask[i>>6]
-			bit := uint64(1) << (i & 63)
-			if *word&bit != 0 {
-				return
-			}
-			*word |= bit
-		} else {
-			if smallSet[i] {
-				return
-			}
-			// Fuzzy streams emit unique IDs. Only prefix hits need to be recorded.
-			if bonus > 0 {
-				smallSet[i] = true
-			}
-		}
-		found++
-		rank := int(u16(g.d[ranks][i*2:])) + bonus
-		if bounded && len(top) == limit && rank < top[limit-1].rank {
+	rankCandidate := func(i int, match search.Match) {
+		rank := int(g.baseRank[i])
+		if bounded && len(top) == limit && rank+match.UpperBound() < top[limit-1].rank {
 			return
 		}
-		c := candidate{i, rank, g.d.name(i, k)}
+		name := g.d.name(i, k)
+		local := name
+		if k != 0 {
+			local = g.d.name(i, 0)
+		}
+		rank += match.Bonus(name, local, func(yield func([]byte) bool) {
+			r := reader(g.d[names][u32(g.d[nameRef][4*i:]):])
+			count := bits.OnesCount16(u16(r.take(2)))
+			r.str() // local name
+			for j := 0; j < count; j++ {
+				if !yield(r.str()) {
+					return
+				}
+			}
+		})
+		c := candidate{i, rank, name}
 		if !bounded {
 			top = append(top, c)
 			return
@@ -366,16 +385,32 @@ func (g *DB) Search(q, lang string, limit int) (int, iter.Seq[structures.Place])
 		copy(top[pos+1:], top[pos:])
 		top[pos] = c
 	}
-	for len(raw) > 0 {
-		add(int(u32(raw)), 500)
-		raw = raw[4:]
-	}
-	if found < 10 && len(q) > 2 {
-		d := 1
-		if len(q) > 4 {
-			d = 2
+	add := func(i int, match search.Match) int {
+		if mask != nil {
+			word := &mask[i>>6]
+			bit := uint64(1) << (i & 63)
+			if *word&bit != 0 {
+				return found
+			}
+			*word |= bit
+		} else {
+			if smallSet[i] {
+				return found
+			}
+			// Fuzzy streams emit unique IDs. Only prefix hits need to be recorded.
+			if match.Kind != search.Fuzzy {
+				smallSet[i] = true
+			}
 		}
-		g.fuzzy(q, d, func(i int) { add(i, -100) })
+		found++
+		rankCandidate(i, match)
+		return found
+	}
+	if bounded {
+		found = g.initial(q, limit, &top, rankCandidate)
+	}
+	if found == 0 {
+		g.folded.Visit(q, search.Source{Prefix: g.prefix, Exact: g.exact, Fuzzy: g.fuzzy}, prepare, add)
 	}
 	if !bounded {
 		sort.Slice(top, func(i, j int) bool { return less(top[i], top[j]) })

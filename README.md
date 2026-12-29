@@ -156,6 +156,25 @@ docker run -d \
 
 ### Forward Geocoding
 
+The [German search quality report](docs/suchqualitaet.md) explains how
+ranking works, compares two builds on the same world file, and lists
+remaining ambiguous searches and reproducible test commands.
+
+Both database formats rank complete names, word matches and prefixes using
+the requested language, local name, place importance and population. Search
+also checks common spelling variants such as `München`, `Munchen` and
+`Muenchen`. Plain Latin input can also match accented spellings such as
+`São Paulo`. Explicit accents narrow autocomplete, so `Köl` matches `Köln`
+without pulling in every place starting with `Kol`.
+
+With fewer than ten distinct prefix hits and no exact match, the service
+checks adjacent swaps and common single-character typos against indexed
+names and aliases before trying the trigram fallback. New database builds
+include semicolon-separated OSM alternative and short names. Existing
+databases continue to use the aliases they already contain.
+`found` counts distinct matching places before applying the result limit.
+
+
 * **Endpoint**: `GET /`
 
 **Parameters:**

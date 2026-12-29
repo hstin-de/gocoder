@@ -121,6 +121,11 @@ func (g *NodesSearch) LoadSingleFile(
 }
 
 func (g *NodesSearch) GetNode(id int64, lang string) Node {
+	n, _ := g.nodeWithNames(id, lang)
+	return n
+}
+
+func (g *NodesSearch) nodeWithNames(id int64, lang string) (Node, []string) {
 	node := g.Nodes[id]
 
 	nameStrings := g.Strings.Get(node.NameOffset)
@@ -163,5 +168,5 @@ func (g *NodesSearch) GetNode(id int64, lang string) Node {
 		Population:  g.Nodes[id].Population,
 		Timezone:    timezone,
 		Rank:        int(g.Nodes[id].Rank),
-	}
+	}, nameStrings
 }

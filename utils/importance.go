@@ -31,7 +31,7 @@ func LoadImportanceMap() {
 	reader.FieldsPerRecord = -1
 	reader.LazyQuotes = true
 
-	ImportanceMap := make(map[string]int)
+	ImportanceMap = make(map[string]int)
 
 	for {
 		record, err := reader.Read()

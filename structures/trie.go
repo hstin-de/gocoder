@@ -45,8 +45,46 @@ func (t *Trie) Insert(docID int64, text string) {
 	}
 }
 
+// Walk visits each indexed name once. The callback must not retain ids.
+func (t *Trie) Walk(visit func(string, []int64)) {
+	t.mutex.RLock()
+	defer t.mutex.RUnlock()
+	var walk func(*TrieNode, []rune)
+	walk = func(n *TrieNode, path []rune) {
+		if n.IsEnd {
+			visit(string(path), n.Docs)
+		}
+		for _, c := range n.Children {
+			walk(c.Node, append(path, c.Char))
+		}
+	}
+	walk(t.Root, nil)
+}
+
+// Exact returns only the terminal postings, without walking descendants.
+func (t *Trie) Exact(key string, emit func(int)) {
+	t.mutex.RLock()
+	defer t.mutex.RUnlock()
+	node := t.Root
+	for _, c := range key {
+		node = node.getChild(c)
+		if node == nil {
+			return
+		}
+	}
+	for _, id := range node.Docs {
+		emit(int(id))
+	}
+}
+
 // Search returns a slice of doc IDs that match a given prefix
 func (t *Trie) Search(prefix string) []int64 {
+	docs, _ := t.Matches(prefix)
+	return docs
+}
+
+// Matches returns exact postings first, followed by descendant postings.
+func (t *Trie) Matches(prefix string) ([]int64, int) {
 	t.mutex.RLock()
 	defer t.mutex.RUnlock()
 
@@ -56,11 +94,11 @@ func (t *Trie) Search(prefix string) []int64 {
 	for _, char := range prefix {
 		child := node.getChild(char)
 		if child == nil {
-			return nil
+			return nil, 0
 		}
 		node = child
 	}
-	return collectDocs(node)
+	return collectDocs(node), len(node.Docs)
 }
 
 func collectDocs(node *TrieNode) []int64 {

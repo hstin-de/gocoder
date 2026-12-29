@@ -71,7 +71,50 @@ The comparison covers 450 forward queries with different limits, 10,000
 reverse queries and 10,000 node lookups. The normal suite creates small
 fixtures and does not require either world database.
 
-## Local load test
+## Search ranking and benchmarks
+
+Both readers use the same search rules. The static rank includes place type,
+capital status and available Wikimedia importance. The reader adds a logarithmic
+population score. Existing files work without conversion. New generation also
+retains Wikimedia importance that earlier generators discarded.
+
+The compact reader builds a two-byte score per place at startup (about 8.8 MiB
+for 4.6 million places). For each broad a–z initial, it stores the distinct
+count and up to 256 leading candidates by that score. If the language-specific
+top results could still change, it scans all postings for the initial.
+
+For a detailed comparison and reproduction steps, see the
+[German search quality report](suchqualitaet.md). Both readers supplement
+older dictionaries with the same whitespace cleanup and Unicode NFC forms
+used by the API. Only changed keys need additional entries. A literal local
+name can break a close competition between translated namesakes when at
+least two postings are exact and exact postings make up at least half the
+matches. The shortlist score bound includes any available local-name bonus.
+
+At startup both readers derive a sorted in-memory index of additional
+ASCII spellings from the original dictionary. Each entry points to a place
+and a shared spelling. These extra keys support queries from 3 to 128
+ASCII characters. The original dictionary and database format stay unchanged.
+Adjacent swaps are checked for 4–32 characters. For ASCII queries of 3–16
+characters, the service also tries one deletion, insertion or replacement
+using lowercase letters, space and hyphen. The trigram fallback retains
+the original format's single comparison string per place.
+
+To compare builds using the same compact world file, run
+
+```sh
+TEST_GOC="$PWD/database/geocoder.goc" go test -count=1 -v ./internal/goc \
+  -run '^TestWorld' -bench '^BenchmarkWorldInitials$' -benchmem
+```
+
+The ranking diagnostic checks whether the original ID is first for places
+with 1 to 40 million recorded inhabitants. It also tests the first four
+characters and a single middle transposition of German names with at least
+five characters. Shared names and prefixes can have several plausible answers.
+The benchmark cycles through a–z with German output and ten results, without
+HTTP or the result cache.
+
+## Local load test (before search ranking changes)
 
 The test converted a local world file with 4,597,196 places from 2,974,774,491
 bytes to 307,376,128 bytes. The server ran in a cgroup v2 limited to 768 MiB

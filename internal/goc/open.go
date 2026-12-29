@@ -7,14 +7,19 @@ import (
 	"math/bits"
 	"os"
 	"syscall"
+
+	"hstin/gocoder/internal/search"
 )
 
 // DB owns a read-only mapping. Queries may run concurrently until Close.
 type DB struct {
-	b     []byte
-	d     image
-	n     int
-	langs map[string]int
+	b        []byte
+	d        image
+	n        int
+	langs    map[string]int
+	baseRank []uint16
+	initials [26]initial
+	folded   search.Folded
 }
 
 // Open verifies the file before serving requests. The sequential CRC scan
@@ -55,7 +60,21 @@ func (g *DB) load() {
 		require(crc32.ChecksumIEEE(g.d[s]) == u32(p[12:]), labels[s]+" checksum")
 	}
 	require(end == len(b), "file length")
-	g.langs = g.d.validate(g.n)
+	g.langs = g.d.validate(g.n, &g.folded)
+	g.folded.Sort()
+	// One dense score per place avoids a binary search in the sparse
+	// population column for every autocomplete hit.
+	g.baseRank = make([]uint16, g.n)
+	pops := g.d[population]
+	for i := range g.baseRank {
+		var pop uint32
+		if len(pops) > 0 && int(u32(pops)) == i {
+			pop = u32(pops[4:])
+			pops = pops[8:]
+		}
+		g.baseRank[i] = uint16(search.Base(int(u16(g.d[ranks][i*2:])), pop))
+	}
+	g.indexInitials()
 }
 
 func readLanguages(data []byte) map[string]int {
@@ -91,7 +110,7 @@ func marked(marks []uint64, at uint32) bool {
 
 // Validate every offset and ID used by the hot path, including references
 // inside variable-length records. Do not retain decoded records on the heap.
-func (d *image) validate(n int) map[string]int {
+func (d *image) validate(n int, folded *search.Folded) map[string]int {
 	require(n > 0, "empty database")
 	for _, b := range d {
 		small(len(b))
@@ -120,7 +139,7 @@ func (d *image) validate(n int) map[string]int {
 	d.validateIDs(n)
 	d.validateSparse(population, 8, n)
 	d.validateSparse(boxes, 20, n)
-	d.validatePrefix(n)
+	d.validatePrefix(n, folded)
 	d.validateFuzzy(n)
 	return langs
 }
@@ -151,7 +170,7 @@ func (d *image) validateSparse(s, width, n int) {
 	}
 }
 
-func (d *image) validatePrefix(n int) {
+func (d *image) validatePrefix(n int, folded *search.Folded) {
 	dir := reader(d[lexRef])
 	keys := reader(d[lex])
 	ids := reader(d[docs])
@@ -170,8 +189,12 @@ func (d *image) validatePrefix(n int) {
 		last, current = current, last
 		count := keys.variable()
 		require(count > 0 && count <= len(ids)/4, "prefix count")
-		for k := 0; k < count; k++ {
-			require(int(u32(ids.take(4))) < n, "prefix document")
+		raw := ids.take(count * 4)
+		for k := 0; k < len(raw); k += 4 {
+			require(int(u32(raw[k:])) < n, "prefix document")
+		}
+		if folded != nil {
+			folded.Add(string(last), search.Matches{Count: count, ID: func(i int) int { return int(u32(raw[i*4:])) }})
 		}
 	}
 	require(len(dir) == 0 && len(ids) == 0, "extra prefix data")

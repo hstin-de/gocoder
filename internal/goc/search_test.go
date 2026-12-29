@@ -33,7 +33,7 @@ func TestBand(t *testing.T) {
 			}
 		}
 		for k := 1; k <= 2; k++ {
-			if within(string(a), b, k) != (dp[len(b)] <= k) {
+			if min(editDistance(string(a), b, k), k+1) != min(dp[len(b)], k+1) {
 				t.Fatalf("%q %q %d", a, b, k)
 			}
 		}
@@ -64,7 +64,13 @@ func TestBound(t *testing.T) {
 					h++
 				}
 			}
-			if g.bound(v, false) != l || g.bound(v, true) != h {
+			lo, count := g.bound(v, false)
+			hi, _ := g.bound(v, true)
+			exact := 0
+			if len(v) == 2 && v[0] < 131 && v[1] == 97 {
+				exact = 1
+			}
+			if lo != l || hi != h || count != exact {
 				t.Fatal(v, l, h)
 			}
 		}

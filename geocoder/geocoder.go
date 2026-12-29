@@ -10,10 +10,10 @@ import (
 	"runtime"
 	"slices"
 	"sort"
-	"strings"
 
 	"hstin/gocoder/config"
 	"hstin/gocoder/internal/goc"
+	"hstin/gocoder/internal/search"
 	"hstin/gocoder/structures"
 	"hstin/gocoder/utils"
 )
@@ -21,6 +21,7 @@ import (
 type Geocoder struct {
 	DocumentMap structures.DocumentMap
 	cache       resultCache
+	folded      search.Folded
 	compact     *goc.DB
 	nSearch     *NodesSearch
 	Trie        *structures.Trie
@@ -155,12 +156,17 @@ func NewGeocoder(DatabaseFile string) (*Geocoder, error) {
 		return nil, err
 	}
 	runtime.GC()
+	var folded search.Folded
 	if config.EnableForward {
 		// 2. Load Trie
 		log.Printf("Loading trie (%d MB)...", trieSize/1024/1024)
 		if err := trie.LoadFromFile(f, int64(trieOffset), trieSize); err != nil {
 			return nil, err
 		}
+		trie.Walk(func(key string, ids []int64) {
+			folded.Add(key, search.Matches{Count: len(ids), ID: func(i int) int { return int(ids[i]) }})
+		})
+		folded.Sort()
 		runtime.GC()
 
 		// 3. Load Index
@@ -194,6 +200,7 @@ func NewGeocoder(DatabaseFile string) (*Geocoder, error) {
 
 	return &Geocoder{
 		DocumentMap: documentMap,
+		folded:      folded,
 		nSearch:     &nSearch,
 		Trie:        &trie,
 		Index:       &index,
@@ -202,7 +209,7 @@ func NewGeocoder(DatabaseFile string) (*Geocoder, error) {
 }
 
 func (g *Geocoder) Search(query string, maxResults int, useCache bool, lang string) (map[string]interface{}, bool) {
-	q := strings.ToLower(strings.TrimSpace(query))
+	q := search.Normalize(query)
 	if q == "" || !config.EnableForward {
 		return map[string]interface{}{"found": 0, "results": []Node{}}, false
 	}
@@ -239,7 +246,7 @@ func (g *Geocoder) Search(query string, maxResults int, useCache bool, lang stri
 
 // StreamSearch bypasses the cache. Consume the iterator before closing the database.
 func (g *Geocoder) StreamSearch(query, lang string, limit int) (int, iter.Seq[Node]) {
-	q := strings.ToLower(strings.TrimSpace(query))
+	q := search.Normalize(query)
 	if q == "" || !config.EnableForward {
 		return 0, slices.Values([]Node{})
 	}
@@ -256,32 +263,29 @@ func (g *Geocoder) searchUncached(q, lang string, limit int) (int, iter.Seq[Node
 
 func (g *Geocoder) searchLegacy(normalizedQuery, lang string, maxResults int) ([]Node, int) {
 	returnMap := make(map[int64]Node)
-	// 1) TRIE SEARCH
-	trieResults := g.Trie.Search(normalizedQuery)
-
-	for _, docID := range trieResults {
-		node := g.nSearch.GetNode(docID, lang)
-		node.Rank += 500
-		returnMap[node.ID] = node
+	lookup := func(key string) search.Matches {
+		ids, n := g.Trie.Matches(key)
+		return search.Matches{Count: len(ids), Exact: n, ID: func(i int) int { return int(ids[i]) }}
 	}
-
-	// 2) FUZZY SEARCH
-	if len(returnMap) < 10 && len(normalizedQuery) > 2 {
-		maxDistance := 1
-		if len(normalizedQuery) > 4 {
-			maxDistance = 2
+	add := func(i int, match search.Match) int {
+		raw := g.nSearch.Nodes[i]
+		if _, ok := returnMap[raw.ID]; !ok {
+			node, names := g.nSearch.nodeWithNames(int64(i), lang)
+			node.Rank = search.Base(node.Rank, node.Population) + match.Bonus([]byte(node.Name), []byte(names[0]), func(yield func([]byte) bool) {
+				for _, name := range names[1:] {
+					if !yield([]byte(name)) {
+						return
+					}
+				}
+			})
+			returnMap[node.ID] = node
 		}
-
-		indexResults := g.Index.Search(normalizedQuery, maxDistance)
-
-		for _, docID := range indexResults {
-			node := g.nSearch.GetNode(docID, lang)
-			node.Rank -= 100
-			if _, ok := returnMap[node.ID]; !ok {
-				returnMap[node.ID] = node
-			}
-		}
+		return len(returnMap)
 	}
+	fuzzy := func(q string, d int, emit func(int, int)) {
+		g.Index.VisitMatches(q, d, func(id int64, edits int) { emit(int(id), edits) })
+	}
+	g.folded.Visit(normalizedQuery, search.Source{Prefix: lookup, Exact: g.Trie.Exact, Fuzzy: fuzzy}, nil, add)
 
 	// Collect and sort the nodes
 	returnDocs := sortNodes(utils.MapToSlice(returnMap))

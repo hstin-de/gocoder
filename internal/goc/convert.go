@@ -64,7 +64,7 @@ func Convert(src, dst string) error {
 	defer syscall.Munmap(b)
 	var d image
 	var n int
-	if err := decode(func() { n = d.build(b); d.validate(n) }); err != nil {
+	if err := decode(func() { n = d.build(b); d.validate(n, nil) }); err != nil {
 		return fmt.Errorf("convert %q: %w", src, err)
 	}
 	out, err := os.CreateTemp(filepath.Dir(dst), ".gocoder-*.tmp")

@@ -75,11 +75,11 @@ func (idx *Index) Optimize() {
 	idx.mutex.Lock()
 	defer idx.mutex.Unlock()
 
-	// Step 1: sort docs by docID
-	sort.Slice(idx.docs, func(i, j int) bool {
+	// The generator adds the local name before aliases. Keep it as the
+	// comparison text when reducing to one record per place.
+	sort.SliceStable(idx.docs, func(i, j int) bool {
 		return idx.docs[i].docID < idx.docs[j].docID
 	})
-	// optional deduplicate docIDs if your data might have duplicates
 	idx.docs = deduplicateDocs(idx.docs)
 
 	// Step 2: sort the ngrams by ngram string
@@ -142,10 +142,18 @@ func deduplicateInt64(arr []int64) []int64 {
 // -------------------------------------------------------------------
 
 func (idx *Index) Search(query string, maxDistance int) []int64 {
+	var results []int64
+	idx.VisitMatches(query, maxDistance, func(id int64, _ int) { results = append(results, id) })
+	return results
+}
+
+// VisitMatches also reports the edit distance for ranking. The callback
+// runs under the index read lock.
+func (idx *Index) VisitMatches(query string, maxDistance int, emit func(int64, int)) {
 	normalizedQuery := normalizeString(query)
 	qNgrams := generateNGrams(normalizedQuery, ngramSize)
 	if len(qNgrams) == 0 {
-		return nil
+		return
 	}
 	threshold := len(qNgrams) / 2
 
@@ -162,16 +170,18 @@ func (idx *Index) Search(query string, maxDistance int) []int64 {
 		}
 	}
 
-	results := make([]int64, 0, len(candidateCounts))
 	for docID, count := range candidateCounts {
-		if count >= threshold {
-			text := idx.findDocText(docID)
-			if text != "" && levenshteinDistanceWithinMax(normalizedQuery, text, maxDistance) {
-				results = append(results, docID)
-			}
+		if count < threshold {
+			continue
+		}
+		text := idx.findDocText(docID)
+		if text == "" {
+			continue
+		}
+		if d := editDistance(normalizedQuery, text, maxDistance); d <= maxDistance {
+			emit(docID, d)
 		}
 	}
-	return results
 }
 
 // findNgram does a binary search in idx.ngrams for ngram=key.
@@ -394,14 +404,14 @@ func generateNGrams(s string, n int) []string {
 }
 
 // Levenshtein distance with early exit
-func levenshteinDistanceWithinMax(a, b string, max int) bool {
+func editDistance(a, b string, max int) int {
 	al := len(a)
 	bl := len(b)
 	if al == 0 {
-		return bl <= max
+		return bl
 	}
 	if bl == 0 {
-		return al <= max
+		return al
 	}
 	if al < bl {
 		a, b = b, a
@@ -430,11 +440,11 @@ func levenshteinDistanceWithinMax(a, b string, max int) bool {
 			}
 		}
 		if minVal > max {
-			return false
+			return max + 1
 		}
 		prevRow = curRow
 	}
-	return prevRow[bl] <= max
+	return prevRow[bl]
 }
 
 func min3(a, b, c int) int {

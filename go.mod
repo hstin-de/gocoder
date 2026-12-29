@@ -10,6 +10,7 @@ require (
 	github.com/ringsaturn/tzf v0.16.0
 	github.com/ringsaturn/tzf-rel v0.0.2024-b
 	github.com/tidwall/rtree v1.10.0
+	golang.org/x/text v0.25.0
 	google.golang.org/protobuf v1.36.1
 	modernc.org/sqlite v1.37.1
 )

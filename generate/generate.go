@@ -8,12 +8,14 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"hstin/gocoder/config"
 	"hstin/gocoder/internal/goc"
+	"hstin/gocoder/internal/search"
 	"hstin/gocoder/mapping"
 	"hstin/gocoder/structures"
 	"hstin/gocoder/utils"
@@ -64,6 +66,26 @@ func CreateScanner() *osmpbf.Scanner {
 	}
 
 	return scanner
+}
+
+// Keep display strings unchanged, but use the query normalization for
+// index keys. The primary name is always indexed separately and first.
+func alternateNames(tags map[string]string) []string {
+	base := search.Normalize(tags["name"])
+	var names []string
+	for key, value := range tags {
+		family, _, _ := strings.Cut(key, ":")
+		if key == "name" || (family != "name" && family != "alt_name" && family != "short_name") {
+			continue
+		}
+		for _, part := range strings.Split(value, ";") {
+			if name := search.Normalize(part); name != "" && name != base {
+				names = append(names, name)
+			}
+		}
+	}
+	slices.Sort(names)
+	return slices.Compact(names)
 }
 
 type InsertibleNode struct {
@@ -166,17 +188,9 @@ func GenerateDatabase() {
 					tmpNode.Names[lang] = name
 				}
 
-				// ALTERNATE NAMES
-				var alternateNames []string = make([]string, 0)
-				for key, value := range tags {
-					if strings.HasPrefix(key, "name:") {
-						alternateNames = append(alternateNames, value)
-					}
-				}
-
 				insertChan <- &InsertibleNode{
 					Node:            tmpNode,
-					AlternamteNames: alternateNames,
+					AlternamteNames: alternateNames(tags),
 				}
 			}
 		}()
@@ -240,8 +254,9 @@ func GenerateDatabase() {
 
 			documentMap[cityNode.ID] = int32(documentID)
 
-			trie.Insert(documentID, cityNode.Names["name"])
-			index.AddDocument(documentID, cityNode.Names["name"])
+			primary := search.Normalize(cityNode.Names["name"])
+			trie.Insert(documentID, primary)
+			index.AddDocument(documentID, primary)
 
 			for _, altName := range insertibleNode.AlternamteNames {
 				trie.Insert(documentID, altName)
