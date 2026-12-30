@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/joho/godotenv"
 )
@@ -26,6 +27,9 @@ var (
 	EnableForward bool   = true
 	EnableReverse bool   = true
 	DisableCache  bool   = false
+
+	// UnloadAfter is how long unused database pages stay in memory. 0 keeps them.
+	UnloadAfter = 5 * time.Minute
 )
 
 type jsonConfig struct {
@@ -39,6 +43,7 @@ type jsonConfig struct {
 	EnableForward          *bool    `json:"enable_forward,omitempty"`
 	EnableReverse          *bool    `json:"enable_reverse,omitempty"`
 	DisableCache           *bool    `json:"disable_cache,omitempty"`
+	UnloadAfter            string   `json:"unload_after,omitempty"`
 }
 
 func init() {
@@ -81,6 +86,9 @@ func Load() {
 			if cfg.DisableCache != nil {
 				DisableCache = *cfg.DisableCache
 			}
+			if d, err := time.ParseDuration(cfg.UnloadAfter); err == nil {
+				UnloadAfter = d
+			}
 		}
 	}
 
@@ -121,6 +129,9 @@ func Load() {
 		if b, err := strconv.ParseBool(val); err == nil {
 			DisableCache = b
 		}
+	}
+	if d, err := time.ParseDuration(os.Getenv("UNLOAD_AFTER")); err == nil {
+		UnloadAfter = d
 	}
 
 	// INTERMEDIATES

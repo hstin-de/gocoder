@@ -2,6 +2,9 @@ package search
 
 import (
 	"bytes"
+	"cmp"
+	"encoding/binary"
+	"math"
 	"slices"
 	"sort"
 	"strings"
@@ -51,23 +54,36 @@ func fold(s string) string {
 
 // Folded supplements the on-disk dictionary with normalized spellings
 // and ASCII alternatives. Unchanged keys stay in the original index.
+// All tables are plain bytes, so a database file can supply them directly.
 type Folded struct {
-	data       []byte
-	entries    []entry
-	normalized []normalizedName
+	// Keys holds each key after its 16-bit length.
+	Keys []byte
+	// ASCII and Clean are sorted by key. An entry holds the 32-bit key
+	// offset followed by the 32-bit place number.
+	ASCII, Clean []byte
 }
-type normalizedName struct {
-	key string
-	doc int
-}
-type entry struct{ offset, doc int }
 
-func (f *Folded) Add(key string, ids Matches) {
-	if clean := canonical(key); clean != key && clean != "" {
-		key = clean
+const foldedEntry = 8
+
+type FoldedBuilder struct {
+	keys         []byte
+	ascii, clean []foldedPlace
+}
+
+type foldedPlace struct{ key, doc uint32 }
+
+func (b *FoldedBuilder) Add(key string, ids Matches) {
+	add := func(list *[]foldedPlace, key string) {
+		at := uint32(len(b.keys))
+		b.keys = binary.LittleEndian.AppendUint16(b.keys, uint16(len(key)))
+		b.keys = append(b.keys, key...)
 		for j := 0; j < ids.Count; j++ {
-			f.normalized = append(f.normalized, normalizedName{key, ids.ID(j)})
+			*list = append(*list, foldedPlace{at, uint32(ids.ID(j))})
 		}
+	}
+	if clean := canonical(key); clean != key && clean != "" && len(clean) <= math.MaxUint16 {
+		key = clean
+		add(&b.clean, key)
 	}
 	if len(key) < 3 || isASCII(key) {
 		return
@@ -84,69 +100,68 @@ func (f *Folded) Add(key string, ids Matches) {
 	}
 	// Folded queries are bounded to 128 bytes. Keep one more byte to
 	// distinguish a prefix from a complete key.
-	plain = plain[:min(len(plain), 129)]
-	off := len(f.data)
-	f.data = append(f.data, byte(len(plain)))
-	f.data = append(f.data, plain...)
-	for j := 0; j < ids.Count; j++ {
-		f.entries = append(f.entries, entry{off, ids.ID(j)})
-	}
+	add(&b.ascii, plain[:min(len(plain), 129)])
 }
 
-func (f *Folded) key(e entry) []byte {
-	b := f.data[e.offset:]
-	return b[1 : 1+int(b[0])]
-}
-
-func (f *Folded) Sort() {
-	slices.SortFunc(f.normalized, func(a, b normalizedName) int { return strings.Compare(a.key, b.key) })
-	slices.SortFunc(f.entries, func(a, b entry) int { return bytes.Compare(f.key(a), f.key(b)) })
-}
-
-func (f *Folded) lower(q string) int {
-	return sort.Search(len(f.entries), func(i int) bool { return string(f.key(f.entries[i])) >= q })
-}
-
-func (f *Folded) normalizedFrom(q string) []normalizedName {
-	lo := sort.Search(len(f.normalized), func(i int) bool { return f.normalized[i].key >= q })
-	return f.normalized[lo:]
-}
-
-func (f *Folded) Normalized(q string) Matches {
-	tail := f.normalizedFrom(q)
-	if len(tail) == 0 || !strings.HasPrefix(tail[0].key, q) {
-		return Matches{}
-	}
-	hi := sort.Search(len(tail), func(i int) bool { return !strings.HasPrefix(tail[i].key, q) })
-	n := sort.Search(hi, func(i int) bool { return len(tail[i].key) > len(q) })
-	return Matches{Count: hi, Exact: n, ID: func(i int) int { return tail[i].doc }}
-}
-
-func (f *Folded) exact(key string, emit func(int)) {
-	for _, e := range f.normalizedFrom(key) {
-		if e.key != key {
-			break
+// Build sorts by key and place, so equal input always gives equal bytes.
+func (b *FoldedBuilder) Build() Folded {
+	table := func(list []foldedPlace) []byte {
+		slices.SortFunc(list, func(x, y foldedPlace) int {
+			return cmp.Or(bytes.Compare(foldedKey(b.keys, x.key), foldedKey(b.keys, y.key)), cmp.Compare(x.doc, y.doc))
+		})
+		out := make([]byte, 0, len(list)*foldedEntry)
+		for _, e := range list {
+			out = binary.LittleEndian.AppendUint32(out, e.key)
+			out = binary.LittleEndian.AppendUint32(out, e.doc)
 		}
-		emit(e.doc)
+		return out
 	}
-	if len(key) < 3 || len(key) > 128 || !isASCII(key) {
-		return
-	}
-	for _, e := range f.entries[f.lower(key):] {
-		if string(f.key(e)) != key {
-			break
-		}
-		emit(e.doc)
-	}
+	return Folded{Keys: b.keys, ASCII: table(b.ascii), Clean: table(b.clean)}
 }
+
+func foldedKey(keys []byte, at uint32) []byte {
+	b := keys[at:]
+	return b[2 : 2+int(binary.LittleEndian.Uint16(b))]
+}
+
+func (f *Folded) key(table []byte, i int) []byte {
+	return foldedKey(f.Keys, binary.LittleEndian.Uint32(table[i*foldedEntry:]))
+}
+
+func foldedDoc(table []byte, i int) int {
+	return int(binary.LittleEndian.Uint32(table[i*foldedEntry+4:]))
+}
+
+func (f *Folded) lower(table []byte, q string) int {
+	return sort.Search(len(table)/foldedEntry, func(i int) bool { return string(f.key(table, i)) >= q })
+}
+
+func (f *Folded) matches(table []byte, q string) Matches {
+	tail := table[f.lower(table, q)*foldedEntry:]
+	n := sort.Search(len(tail)/foldedEntry, func(i int) bool { return !bytes.HasPrefix(f.key(tail, i), []byte(q)) })
+	exact := sort.Search(n, func(i int) bool { return len(f.key(tail, i)) > len(q) })
+	return Matches{Count: n, Exact: exact, ID: func(i int) int { return foldedDoc(tail, i) }}
+}
+
+func (f *Folded) Normalized(q string) Matches { return f.matches(f.Clean, q) }
 
 func (f *Folded) Lookup(q string) Matches {
-	if len(q) < 3 || len(q) > 128 || !isASCII(q) {
+	if !foldable(q) {
 		return Matches{}
 	}
-	lo := f.lower(q)
-	tail := f.entries[lo:]
-	hi := sort.Search(len(tail), func(i int) bool { return !bytes.HasPrefix(f.key(tail[i]), []byte(q)) })
-	exact := sort.Search(hi, func(i int) bool { return len(f.key(tail[i])) > len(q) })
-	return Matches{Count: hi, Exact: exact, ID: func(i int) int { return tail[i].doc }}
+	return f.matches(f.ASCII, q)
+}
+
+func foldable(q string) bool { return len(q) >= 3 && len(q) <= 128 && isASCII(q) }
+
+func (f *Folded) exact(key string, emit func(int)) {
+	each := func(table []byte) {
+		for i := f.lower(table, key); i < len(table)/foldedEntry && string(f.key(table, i)) == key; i++ {
+			emit(foldedDoc(table, i))
+		}
+	}
+	each(f.Clean)
+	if foldable(key) {
+		each(f.ASCII)
+	}
 }

@@ -94,7 +94,7 @@ func TestDatabaseVersionDetection(t *testing.T) {
 		version, output, renamed string
 	}{
 		{"v1", ".gpkg", "renamed.goc"},
-		{"v2", ".goc", "renamed.gpkg"},
+		{"v3", ".goc", "renamed.gpkg"},
 	} {
 		t.Run(tc.version, func(t *testing.T) {
 			path := fixture(t, tc.output)
@@ -106,8 +106,8 @@ func TestDatabaseVersionDetection(t *testing.T) {
 				if binary.LittleEndian.Uint64(data) != uint64(offset) {
 					t.Fatal("expected v1 header")
 				}
-			} else if !bytes.HasPrefix(data, []byte("GOCDB002")) {
-				t.Fatal("expected v2 header")
+			} else if !bytes.HasPrefix(data, []byte("GOCDB003")) {
+				t.Fatal("expected v3 header")
 			}
 			renamed := filepath.Join(filepath.Dir(path), tc.renamed)
 			must(t, os.Rename(path, renamed))
@@ -120,7 +120,7 @@ func TestDatabaseVersionDetection(t *testing.T) {
 }
 
 // Document numbers are internal and differ between formats. Everything a
-// client can see must match.
+// client can see must match. Only search results have a comparable rank.
 func visible(result map[string]interface{}) map[string]interface{} {
 	for i := range result["results"].([]geocoder.Node) {
 		result["results"].([]geocoder.Node)[i].DocumentID = 0
@@ -150,12 +150,16 @@ func TestFormatParity(t *testing.T) {
 			}
 		}
 		for i := 0; i < 150; i++ {
-			if !reflect.DeepEqual(visible(db.Reverse(0, float64(i), "de")), visible(old.Reverse(0, float64(i), "de"))) {
+			got, want := visible(db.Reverse(0, float64(i), "de")), visible(old.Reverse(0, float64(i), "de"))
+			got["results"].([]geocoder.Node)[0].Rank, want["results"].([]geocoder.Node)[0].Rank = 0, 0
+			if !reflect.DeepEqual(got, want) {
 				t.Fatal("reverse", i)
 			}
 			id := int64(10000000000 + 150 - i)
 			a, b := db.GetNode(id, "en"), old.GetNode(id, "en")
 			a.DocumentID, b.DocumentID = 0, 0
+			// Only search results have a comparable rank.
+			a.Rank, b.Rank = 0, 0
 			if a != b {
 				t.Fatal("lookup", i)
 			}
@@ -219,6 +223,32 @@ func TestHTTP(t *testing.T) {
 	}
 }
 
+// Version 2 has the same first 19 sections and no derived ones.
+func TestUpgradeV2(t *testing.T) {
+	b, err := os.ReadFile(fixture(t, ".goc"))
+	must(t, err)
+	le := binary.LittleEndian
+	b = b[:le.Uint64(b[16+16*19:])]
+	copy(b, goc.MagicV2)
+	le.PutUint32(b[12:], 19)
+	clear(b[16+16*19 : 4092])
+	le.PutUint32(b[4092:], crc32.ChecksumIEEE(b[:4092]))
+	old, upgraded := filepath.Join(t.TempDir(), "v2.goc"), filepath.Join(t.TempDir(), "v3.goc")
+	must(t, os.WriteFile(old, b, 0600))
+	if db, e := geocoder.NewGeocoder(old); e == nil {
+		db.Close()
+		t.Fatal("served a version 2 file")
+	}
+	must(t, goc.Convert(old, upgraded))
+	f, err := os.Open(upgraded)
+	must(t, err)
+	defer f.Close()
+	must(t, goc.Verify(f))
+	if r, _ := openFixture(t, upgraded).Search("東京", 10, false, "de"); r["found"] == 0 || r["results"].([]geocoder.Node)[0].Name != "Tokio" {
+		t.Fatal("wrong result after upgrade")
+	}
+}
+
 func TestInvalidFiles(t *testing.T) {
 	path := fixture(t, ".goc")
 	raw, err := os.ReadFile(path)
@@ -237,8 +267,8 @@ func TestInvalidFiles(t *testing.T) {
 			case "offset":
 				le.PutUint64(b[16:], 1<<63)
 			case "badID":
-				// The last section holds document references for the KD order.
-				col := b[16+16*(le.Uint32(b[12:])-1):]
+				// Section 18 holds document references for the KD order.
+				col := b[16+16*18:]
 				off, size := le.Uint64(col), uint64(le.Uint32(col[8:]))
 				le.PutUint32(b[off:], 99999)
 				le.PutUint32(col[12:], crc32.ChecksumIEEE(b[off:off+size]))
@@ -246,9 +276,18 @@ func TestInvalidFiles(t *testing.T) {
 			le.PutUint32(b[4092:], crc32.ChecksumIEEE(b[:4092]))
 			file := filepath.Join(t.TempDir(), "invalid.goc")
 			must(t, os.WriteFile(file, b, 0600))
+			// Opening only reads the header. Damaged contents need Verify.
 			if db, e := geocoder.NewGeocoder(file); e == nil {
 				db.Close()
-				t.Fatal("accepted corrupt file")
+				if tc != "checksum" && tc != "badID" {
+					t.Fatal("opened corrupt file")
+				}
+			}
+			f, err := os.Open(file)
+			must(t, err)
+			defer f.Close()
+			if goc.Verify(f) == nil {
+				t.Fatal("verified corrupt file")
 			}
 			if e := goc.Convert(file, file+".new"); e == nil {
 				t.Fatal("accepted invalid legacy input")
@@ -260,6 +299,15 @@ func TestInvalidFiles(t *testing.T) {
 func TestConcurrentSearch(t *testing.T) {
 	db := openFixture(t, fixture(t, ".goc"))
 	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 100; i++ {
+			if err := db.Unload(); err != nil {
+				t.Error(err)
+			}
+		}
+	}()
 	for i := 0; i < 16; i++ {
 		wg.Add(1)
 		go func() {

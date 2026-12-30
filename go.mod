@@ -10,6 +10,7 @@ require (
 	github.com/ringsaturn/tzf v0.16.0
 	github.com/ringsaturn/tzf-rel v0.0.2024-b
 	github.com/tidwall/rtree v1.10.0
+	golang.org/x/sys v0.33.0
 	golang.org/x/text v0.25.0
 	google.golang.org/protobuf v1.36.1
 	modernc.org/sqlite v1.37.1
@@ -38,7 +39,6 @@ require (
 	github.com/valyala/tcplisten v1.0.0 // indirect
 	go.mongodb.org/mongo-driver v1.17.1 // indirect
 	golang.org/x/exp v0.0.0-20250408133849-7e4ce0ab07d0 // indirect
-	golang.org/x/sys v0.33.0 // indirect
 	modernc.org/libc v1.65.7 // indirect
 	modernc.org/mathutil v1.7.1 // indirect
 	modernc.org/memory v1.11.0 // indirect

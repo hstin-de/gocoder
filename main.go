@@ -16,6 +16,7 @@ import (
 	"hstin/gocoder/internal/goc"
 
 	"github.com/gofiber/fiber/v2"
+	"github.com/gofiber/fiber/v2/middleware/recover"
 )
 
 func StartServer() {
@@ -29,6 +30,16 @@ func StartServer() {
 
 	fmt.Println("Time to initialize:", time.Since(startTime))
 
+	if config.UnloadAfter > 0 {
+		go func() {
+			for range time.Tick(config.UnloadAfter) {
+				if err := gCoder.Unload(); err != nil {
+					log.Print("Unload failed: ", err)
+				}
+			}
+		}()
+	}
+
 	if err := newApp(gCoder).Listen(":3000"); err != nil {
 		log.Fatal(err)
 	}
@@ -36,6 +47,10 @@ func StartServer() {
 
 func newApp(gCoder *geocoder.Geocoder) *fiber.App {
 	app := fiber.New()
+
+	// The server does not check the whole file. A damaged record fails one
+	// request instead of the process.
+	app.Use(recover.New())
 
 	// CORS Middleware
 	app.Use(func(c *fiber.Ctx) error {
@@ -167,12 +182,9 @@ func main() {
 		if err != nil {
 			log.Fatal(err)
 		}
-		db, err := goc.Open(file)
+		err = goc.Verify(file)
 		file.Close()
 		if err != nil {
-			log.Fatal(err)
-		}
-		if err := db.Close(); err != nil {
 			log.Fatal(err)
 		}
 		log.Print("Verified ", os.Args[2])
@@ -191,8 +203,8 @@ func printUsage() {
 	fmt.Printf("Usage: %s <command> [options]\n", os.Args[0])
 	fmt.Println("")
 	fmt.Println("Commands:")
-	fmt.Println("  convert INPUT.gpkg OUTPUT.goc   Convert an existing database")
-	fmt.Println("  verify DATABASE.goc             Validate a compact database")
+	fmt.Println("  convert INPUT OUTPUT.goc        Convert a version 1 or 2 database")
+	fmt.Println("  verify DATABASE.goc             Check a downloaded database completely")
 	fmt.Println("  generate    Generate files or resources")
 	fmt.Println("  server      Start the HTTP server")
 	fmt.Println("")

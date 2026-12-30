@@ -11,7 +11,7 @@ func world(t testing.TB) *DB {
 	t.Helper()
 	path := os.Getenv("TEST_GOC")
 	if path == "" {
-		t.Skip("set TEST_GOC to a v2 world database")
+		t.Skip("set TEST_GOC to a v3 world database")
 	}
 	f, err := os.Open(path)
 	if err != nil {
@@ -75,14 +75,15 @@ func TestWorldRanking(t *testing.T) {
 func TestWorldInitials(t *testing.T) {
 	g := world(t)
 	full := *g
-	full.initials = [26]initial{}
-	for c := 'a'; c <= 'z'; c++ {
+	full.d[shortlists] = make([]byte, shortKeys*shortEntry)
+	for i := 0; i < shortKeys; i++ {
+		c := shortKey(i)
 		for _, lang := range []string{"name", "de", "en", "zh"} {
 			for _, limit := range []int{1, 10, 100} {
-				n, rows := g.Search(string(c), lang, limit)
-				count, want := full.Search(string(c), lang, limit)
+				n, rows := g.Search(c, lang, limit)
+				count, want := full.Search(c, lang, limit)
 				if n != count || !slices.Equal(slices.Collect(rows), slices.Collect(want)) {
-					t.Fatalf("shortlist mismatch for %c/%s, limit %d", c, lang, limit)
+					t.Fatalf("shortlist mismatch for %s/%s, limit %d", c, lang, limit)
 				}
 			}
 		}

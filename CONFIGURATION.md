@@ -119,6 +119,12 @@ WIKIMEDIA_MAX_IMPORTANCE=300.0
 - **Values**: `true`, `false`
 - **Note**: The cache holds up to 4,096 pages and keys them by query, language and limit. Complete searches and limits above 100 bypass it.
 
+#### `UNLOAD_AFTER` / `unload_after`
+- **Type**: Duration, such as `30s`, `5m` or `1h`
+- **Default**: `5m`
+- **Description**: Free the parts of a `.goc` database that no query has read for this long. They leave memory after at most twice this time.
+- **Note**: The next query that needs them reads them from disk again. `0` turns this off. Has no effect on v1 databases.
+
 ### Language and Data Processing
 
 #### `LANGUAGES` / `languages`
@@ -163,9 +169,10 @@ services:
 
 ## Storage and memory
 
-The compact format supports up to 15 additional languages. The server verifies
-and touches every section at startup. Budget for the whole file plus Go heap,
-request buffers and concurrent searches. Generation and conversion need more
+The compact format supports up to 15 additional languages. The server reads
+only the header at startup. Pages of the file load when a query needs them and
+are freed again after `UNLOAD_AFTER`. Budget for the Go heap, request buffers and
+concurrent searches, and leave room for cached pages. Generation and conversion need more
 memory and temporary disk space. See [compact databases](docs/compact.md).
 
 ### Importance Scaling

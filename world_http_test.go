@@ -16,7 +16,7 @@ import (
 func TestWorldHTTP(t *testing.T) {
 	path := os.Getenv("TEST_GOC")
 	if path == "" {
-		t.Skip("set TEST_GOC to a v2 world database")
+		t.Skip("set TEST_GOC to a v3 world database")
 	}
 	app := newApp(openFixture(t, path))
 	type response struct {

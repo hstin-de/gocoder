@@ -4,19 +4,22 @@ Gocoder is a fast, scalable geocoding service written in Go, capable of converti
 
 ## Database formats
 
-The same server supports Gocoder v1 and v2. It detects the format from the
+The same server supports Gocoder v1 and v3. It detects the format from the
 file header, regardless of the filename. Existing v1 deployments can keep
 their database and configuration.
 
 | Format | Generator output | Server input |
 | --- | --- | --- |
 | v1 (default) | `OUTPUT=geocoder.gpkg` | `DATABASE=geocoder.gpkg` |
-| v2 (compact) | `OUTPUT=geocoder.goc` | `DATABASE=geocoder.goc` |
+| v3 (compact) | `OUTPUT=geocoder.goc` | `DATABASE=geocoder.goc` |
 
 Gocoder's v1 `.gpkg` is a custom binary format distinct from GIS GeoPackage.
-Only an output path ending in `.goc` selects v2 during generation.
+Only an output path ending in `.goc` selects v3 during generation.
 
-### Optional conversion from v1 to v2
+### Conversion from v1 or v2 to v3
+
+The server no longer reads v2 files. Convert them once, for example with
+`./gocoder convert old.goc new.goc`. It takes a few seconds.
 
 To migrate a local database, run these commands from the project directory.
 
@@ -34,8 +37,9 @@ GOCODER_DB=geocoder.goc docker compose up --build gocoder
 ```
 
 The converter leaves the input in place and refuses to replace an existing
-output. Choose a new filename for each refresh. The service validates the
-header, section checksums and index references before listening. Never truncate
+output. Choose a new filename for each refresh. The server only checks
+the header when it starts. Run `verify` once after a download, it checks every
+checksum and reference. Never truncate
 or modify a mapped file in place. Switch `DATABASE` to a new file and restart.
 To roll back, point it at the original file.
 

@@ -11,6 +11,8 @@ import (
 	"slices"
 	"sort"
 	"syscall"
+
+	"hstin/gocoder/internal/search"
 )
 
 func put(b []byte, n int) []byte { return binary.AppendUvarint(b, uint64(n)) }
@@ -49,7 +51,8 @@ func putName(out, b []byte, n int) []byte {
 	return out
 }
 
-// Convert publishes a new immutable database without replacing an existing file.
+// Convert reads a version 1 or 2 database and publishes a new immutable
+// version 3 file without replacing an existing one.
 // The temporary file is on the same filesystem so a reader can never see a partial write.
 func Convert(src, dst string) error {
 	in, err := os.Open(src)
@@ -64,7 +67,18 @@ func Convert(src, dst string) error {
 	defer syscall.Munmap(b)
 	var d image
 	var n int
-	if err := decode(func() { n = d.build(b); d.validate(n, nil) }); err != nil {
+	if err := decode(func() {
+		if string(b[:8]) == MagicV2 {
+			n = d.parse(b, MagicV2, sectionsV2)
+			checkSums(b, d[:sectionsV2])
+		} else {
+			n = d.build(b)
+		}
+		var words search.FoldedBuilder
+		d.validate(n, &words)
+		d.buildScores(n)
+		d.derive(n, &words)
+	}); err != nil {
 		return fmt.Errorf("convert %q: %w", src, err)
 	}
 	out, err := os.CreateTemp(filepath.Dir(dst), ".gocoder-*.tmp")
@@ -142,7 +156,7 @@ func (d *image) buildPlaces(raw, stringsData []byte, n, nl int) []uint32 {
 			require(key != id(order[i-1]), "duplicate OSM ID")
 		}
 		d[osm] = le.AppendUint32(d[osm], uint32(key))
-		d[ranks] = append(d[ranks], x[28:30]...)
+		d[scores] = append(d[scores], x[28:30]...)
 		require(u64(x[8:]) < uint64(len(stringsData)) && u64(x[16:]) < uint64(len(stringsData)), "string offset")
 		rec = putName(rec[:0], stringsData[u64(x[8:]):], nl)
 		d.ref(nameRef, d.shared(names, nameAt, rec))

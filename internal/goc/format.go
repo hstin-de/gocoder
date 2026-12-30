@@ -1,4 +1,4 @@
-// Package goc reads and converts the immutable GOCDB002 geocoder format.
+// Package goc reads and converts the immutable GOCDB003 geocoder format.
 package goc
 
 import (
@@ -10,12 +10,16 @@ import (
 	"syscall"
 )
 
-const Magic = "GOCDB002"
+const Magic = "GOCDB003"
+
+// MagicV2 marks files without the derived sections. Convert upgrades them.
+const MagicV2 = "GOCDB002"
+
 const (
 	languages = iota
 	osmHigh
 	osm
-	ranks
+	scores // version 2 stores the static rank here
 	nameRef
 	names
 	regionRef
@@ -31,10 +35,20 @@ const (
 	fuzzyRef
 	fuzzyText
 	kd
+	sectionsV2
+)
+
+// Derived sections spare the server from building these tables in memory.
+const (
+	foldKeys = sectionsV2 + iota
+	foldASCII
+	foldClean
+	textLen
+	shortlists
 	sections
 )
 
-var labels = []string{"languages", "OSM ID directory", "OSM IDs", "ranks", "name offsets", "names", "region offsets", "regions", "population", "coordinates", "bounding boxes", "prefix directory", "prefix strings", "prefix IDs", "trigrams", "delta postings", "fuzzy overrides", "fuzzy texts", "KD order"}
+var labels = []string{"languages", "OSM ID directory", "OSM IDs", "scores", "name offsets", "names", "region offsets", "regions", "population", "coordinates", "bounding boxes", "prefix directory", "prefix strings", "prefix IDs", "trigrams", "delta postings", "fuzzy overrides", "fuzzy texts", "KD order", "normalized keys", "ASCII spellings", "clean spellings", "comparison lengths", "shortlists"}
 
 const blockSize = 64
 

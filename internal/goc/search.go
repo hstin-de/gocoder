@@ -132,7 +132,7 @@ func (g *DB) node(i, k int) structures.Place {
 		Name: string(g.d.name(i, k)), Region: string(reg), SubRegion: string(sub),
 		Country: mapping.GetCountryCode(int(m[2])), Timezone: zone,
 		Population: pop, Coordinates: p, BoundingBox: box,
-		Rank: int(u16(g.d[ranks][i*2:])),
+		Rank: g.score(i),
 	}
 }
 
@@ -260,6 +260,10 @@ func (g *DB) fuzzy(q string, distance int, emit func(int, int)) {
 		if c < (len(v)-2)/2 {
 			continue
 		}
+		// Rules out most places without reading their names from disk.
+		if n := int(g.d[textLen][id]); n < len(v)-distance || n > len(v)+distance {
+			continue
+		}
 		// The comparison text is the normalized default name. Only documents
 		// whose legacy index stored something else carry an explicit text.
 		// Candidates arrive in ascending order, so the overrides are walked once.
@@ -351,7 +355,7 @@ func (g *DB) Search(q, lang string, limit int) (int, iter.Seq[structures.Place])
 		return g.id(c.idx) < g.id(o.idx)
 	}
 	rankCandidate := func(i int, match search.Match) {
-		rank := int(g.baseRank[i])
+		rank := g.score(i)
 		if bounded && len(top) == limit && rank+match.UpperBound() < top[limit-1].rank {
 			return
 		}

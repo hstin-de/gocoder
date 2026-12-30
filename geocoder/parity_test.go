@@ -46,11 +46,15 @@ func TestWorldParity(t *testing.T) {
 		a, ok := db.LookupNode(id, lang)
 		b := old.GetNode(id, lang)
 		a.DocumentID, b.DocumentID = 0, 0
+		// Only search results have a comparable rank.
+		a.Rank, b.Rank = 0, 0
 		if !ok || a != b {
 			t.Fatalf("node %d, language %s", id, lang)
 		}
 		lat, lng := float64(rng.Float32()*180-90), float64(rng.Float32()*360-180)
-		if !reflect.DeepEqual(visible(old.Reverse(lat, lng, lang)), visible(db.Reverse(lat, lng, lang))) {
+		want, got := visible(old.Reverse(lat, lng, lang)), visible(db.Reverse(lat, lng, lang))
+		want["results"].([]Node)[0].Rank, got["results"].([]Node)[0].Rank = 0, 0
+		if !reflect.DeepEqual(want, got) {
 			t.Fatalf("reverse %f, %f, language %s", lat, lng, lang)
 		}
 	}

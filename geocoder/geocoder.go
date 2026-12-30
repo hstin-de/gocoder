@@ -36,6 +36,15 @@ func (g *Geocoder) Close() error {
 	return g.nSearch.Close()
 }
 
+// Unload frees database pages that nobody has read since the previous call.
+// Version 1 files stay in memory.
+func (g *Geocoder) Unload() error {
+	if g.compact == nil {
+		return nil
+	}
+	return g.compact.Unload()
+}
+
 func NewGeocoder(DatabaseFile string) (*Geocoder, error) {
 	log.Println("Initializing Geocoder...")
 	log.Println("Loading Database...")
@@ -55,6 +64,9 @@ func NewGeocoder(DatabaseFile string) (*Geocoder, error) {
 			return nil, err
 		}
 		return &Geocoder{compact: db}, nil
+	}
+	if string(signature[:]) == goc.MagicV2 {
+		return nil, fmt.Errorf("%s is a version 2 database, upgrade it once with: gocoder convert OLD.goc NEW.goc", DatabaseFile)
 	}
 	if string(signature[:5]) == "GOCDB" {
 		return nil, fmt.Errorf("unsupported GOC database version %q", signature)
@@ -163,10 +175,11 @@ func NewGeocoder(DatabaseFile string) (*Geocoder, error) {
 		if err := trie.LoadFromFile(f, int64(trieOffset), trieSize); err != nil {
 			return nil, err
 		}
+		var words search.FoldedBuilder
 		trie.Walk(func(key string, ids []int64) {
-			folded.Add(key, search.Matches{Count: len(ids), ID: func(i int) int { return int(ids[i]) }})
+			words.Add(key, search.Matches{Count: len(ids), ID: func(i int) int { return int(ids[i]) }})
 		})
-		folded.Sort()
+		folded = words.Build()
 		runtime.GC()
 
 		// 3. Load Index
