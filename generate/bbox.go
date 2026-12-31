@@ -128,9 +128,14 @@ func LoadBoundingBoxes() map[int64][4]float32 {
 			}
 		}
 	}
+	if err := scanner.Err(); err != nil {
+		log.Fatalf("[BBOX] Scanner error during second pass: %v", err)
+	}
 	log.Printf("[BBOX] Second pass completed. Loaded %d ways.", len(wayIDs))
 
-	f.Seek(0, io.SeekStart)
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		log.Fatalf("[BBOX] Failed to seek to start of planet file: %v", err)
+	}
 
 	scanner = osmpbf.New(context.Background(), f, runtime.GOMAXPROCS(-1))
 	scanner.SkipWays = true
@@ -147,6 +152,9 @@ func LoadBoundingBoxes() map[int64][4]float32 {
 		case *osm.Node:
 			nodes[int64(o.ID)] = [2]float32{float32(o.Lat), float32(o.Lon)}
 		}
+	}
+	if err := scanner.Err(); err != nil {
+		log.Fatalf("[BBOX] Scanner error during third pass: %v", err)
 	}
 	log.Printf("[BBOX] Third pass completed. Loaded %d nodes.", len(nodes))
 
@@ -203,10 +211,6 @@ func LoadBoundingBoxes() map[int64][4]float32 {
 	enc := gob.NewEncoder(f)
 	if err := enc.Encode(refBBoxMap); err != nil {
 		log.Fatalf("[BBOX] Failed to encode bounding boxes: %v", err)
-	}
-
-	if err := scanner.Err(); err != nil {
-		log.Fatalf("[BBOX] Scanner error during third pass: %v", err)
 	}
 
 	elapsed := time.Since(startTime)
